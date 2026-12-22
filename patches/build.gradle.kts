@@ -697,7 +697,7 @@ group = "app.morphe"
 
 patches {
     about {
-        name = "HushGram"
+        name = "HushGram Mod"
         description = "HushGram patches for the Instagram app, built for Morphe. Hides ads, cleans tracking keys off the links you share, keeps usage events on your phone, and keeps a patched build from locking you out."
         source = "https://github.com/SysAdminDoc/HushGram"
         author = "SysAdminDoc"
