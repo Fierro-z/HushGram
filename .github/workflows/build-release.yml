@@ -23,7 +23,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -47,7 +47,9 @@ jobs:
           "
 
       - name: Run personal extension unit tests
-        run: ./gradlew :extensions:instagram:testDebugUnitTest --tests "app.hushgram.extension.instagram.personal.*" --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew :extensions:instagram:testDebugUnitTest --tests "app.hushgram.extension.instagram.personal.*" --stacktrace
 
       - name: Build Morphe patch bundle
         run: ./gradlew :patches:buildAndroid --stacktrace
