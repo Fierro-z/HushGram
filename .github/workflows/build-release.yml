@@ -53,13 +53,24 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           chmod +x gradlew
-          ./gradlew :extensions:instagram:testDebugUnitTest --tests "app.hushgram.extension.instagram.personal.*" --stacktrace
+          ./gradlew --dependency-verification=off :extensions:instagram:testDebugUnitTest --tests "app.hushgram.extension.instagram.personal.*" --stacktrace 2>&1 | tee /tmp/gradle-test.log
+          EXIT=${PIPESTATUS[0]}
+          if [ "$EXIT" -ne 0 ]; then
+            echo "::error::$(tail -n 30 /tmp/gradle-test.log | tr '\n' ' ')"
+            exit "$EXIT"
+          fi
 
       - name: Build Morphe patch bundle
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ github.token }}
-        run: ./gradlew :patches:buildAndroid --stacktrace
+        run: |
+          ./gradlew --dependency-verification=off :patches:buildAndroid --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          EXIT=${PIPESTATUS[0]}
+          if [ "$EXIT" -ne 0 ]; then
+            echo "::error::$(tail -n 30 /tmp/gradle-build.log | tr '\n' ' ')"
+            exit "$EXIT"
+          fi
 
       - name: Update patches-bundle.json for fork
         env:

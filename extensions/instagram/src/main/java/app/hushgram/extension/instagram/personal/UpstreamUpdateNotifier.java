@@ -4,7 +4,6 @@
  */
 package app.hushgram.extension.instagram.personal;
 
-import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Application;
@@ -187,7 +186,7 @@ public final class UpstreamUpdateNotifier {
             NotificationManager nm = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null || !nm.areNotificationsEnabled()) return false;
             if (Build.VERSION.SDK_INT >= 33
-                    && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    && app.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                     != PackageManager.PERMISSION_GRANTED) {
                 return false;
             }
