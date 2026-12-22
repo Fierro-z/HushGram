@@ -191,12 +191,10 @@ public final class UpstreamUpdateNotifier {
                     != PackageManager.PERMISSION_GRANTED) {
                 return false;
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                NotificationChannel channel = new NotificationChannel(
-                        CHANNEL_ID, "HushGram fork updates", NotificationManager.IMPORTANCE_HIGH);
-                channel.setDescription("Alerts when SysAdminDoc/HushGram releases a new version.");
-                nm.createNotificationChannel(channel);
-            }
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID, "HushGram fork updates", NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription("Alerts when SysAdminDoc/HushGram releases a new version.");
+            nm.createNotificationChannel(channel);
 
             Intent openFork = new Intent(Intent.ACTION_VIEW, Uri.parse(FORK_URL));
             openFork.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -207,10 +205,7 @@ public final class UpstreamUpdateNotifier {
             String text = "Tu fork está en v" + BASE_UPSTREAM_VERSION
                     + ". Toca para abrir Fierro-z/HushGram y actualizar.";
 
-            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? new Notification.Builder(app, CHANNEL_ID)
-                    : new Notification.Builder(app);
-            Notification notification = builder
+            Notification notification = new Notification.Builder(app, CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle(title)
                     .setContentText(text)

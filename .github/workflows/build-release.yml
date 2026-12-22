@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
 jobs:
   build-and-release:
@@ -47,11 +48,17 @@ jobs:
           "
 
       - name: Run personal extension unit tests
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           chmod +x gradlew
           ./gradlew :extensions:instagram:testDebugUnitTest --tests "app.hushgram.extension.instagram.personal.*" --stacktrace
 
       - name: Build Morphe patch bundle
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: ./gradlew :patches:buildAndroid --stacktrace
 
       - name: Update patches-bundle.json for fork
