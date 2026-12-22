@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.Logger;
@@ -511,7 +512,10 @@ public final class ProfileSuggestions {
             boolean suggestion = row != null && isSuggestion(type);
             boolean featured = row != null && isFeaturedNudge(type);
             boolean invite = row != null && isChannelInvite(type);
-            boolean chosen = row != null && NotificationKinds.hidden(type);
+            boolean chosen = row != null && (NotificationKinds.hidden(type)
+                    || (PrivateUserFilter.isRuntimeEnforced()
+                            && (PrivateUserFilter.mentionsTarget(NotificationKinds.line(row))
+                                    || PrivateUserFilter.matchesObject(row))));
             lastSuggestion.set(suggestion || featured || invite || chosen
                     ? new Marked(row, suggestion, featured, invite, chosen) : null);
         } catch (Throwable failure) {

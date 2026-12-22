@@ -19,6 +19,8 @@ import java.util.function.ToIntFunction;
 
 import app.hushgram.extension.instagram.ads.Ads;
 import app.hushgram.extension.instagram.download.InstagramMedia;
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
+import app.hushgram.extension.instagram.personal.WeekendFeedSchedule;
 import app.hushgram.extension.instagram.reels.CaptionLanguage;
 import app.hushgram.extension.instagram.reels.CaptionWordReels;
 import app.hushgram.extension.instagram.reels.CaptionWordStats;
@@ -377,7 +379,9 @@ public final class FeedSuggestions {
 
     /** Whether any switch {@link #homeItem} takes posts out for is on, a name on Hidden accounts included. */
     private static boolean postSwitchOn() {
-        return Settings.HIDE_FEED_VIDEOS.get() || Settings.HIDE_FEED_PHOTOS.get()
+        return WeekendFeedSchedule.isWeekdayLockActive()
+                || PrivateUserFilter.isRuntimeEnforced()
+                || Settings.HIDE_FEED_VIDEOS.get() || Settings.HIDE_FEED_PHOTOS.get()
                 || Settings.HIDE_FEED_CAROUSELS.get() || Settings.HIDE_FEED_LIKED.get()
                 || Settings.HIDE_FEED_PROFESSIONAL.get() || !HiddenAccounts.hidden().isEmpty() || !CaptionWordReels.homeWordsWhenOn().isEmpty()
                 || CaptionLanguage.homeRuleWhenOn() != null || LowViewReels.homeOn() || !HiddenSounds.homeWhenOn().isEmpty()
@@ -386,7 +390,8 @@ public final class FeedSuggestions {
 
     /** Whether any switch {@link #filter} takes items out for is on. */
     private static boolean suggestionSwitchOn() {
-        return Settings.HIDE_SUGGESTED_POSTS.get() || Settings.HIDE_SUGGESTED_ACCOUNTS.get()
+        return WeekendFeedSchedule.isWeekdayLockActive()
+                || Settings.HIDE_SUGGESTED_POSTS.get() || Settings.HIDE_SUGGESTED_ACCOUNTS.get()
                 || Settings.HIDE_THREADS_POSTS.get() || Settings.HIDE_FEED_SURVEYS.get()
                 || Settings.HIDE_FEED_STORY_ROWS.get() || Settings.HIDE_FEED_SHOPPING.get();
     }
@@ -625,7 +630,8 @@ public final class FeedSuggestions {
     private static boolean suggestionsGone() {
         if (!tookOut) return false;
         try {
-            return Utils.settingsReady() && Settings.HIDE_SUGGESTED_POSTS.get();
+            return WeekendFeedSchedule.isWeekdayLockActive()
+                    || (Utils.settingsReady() && Settings.HIDE_SUGGESTED_POSTS.get());
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.FEED_SUGGESTIONS, "end card", failure);
             return false;
@@ -656,7 +662,9 @@ public final class FeedSuggestions {
                 if (page != null) page[3]++;
             }
             BooleanSetting setting = switchFor(kind);
-            if (!Utils.settingsReady() || !setting.get()) return item;
+            boolean forced = WeekendFeedSchedule.isWeekdayLockActive()
+                    && (SUGGESTED_POST.equals(kind) || ACCOUNT_UNITS.contains(kind));
+            if (!forced && (!Utils.settingsReady() || !setting.get())) return item;
             FeedFilterCounters.removed(ROUTE, 1, kind);
             followingTook(kind);
             tookOut = true;
@@ -684,7 +692,8 @@ public final class FeedSuggestions {
         String mark = markOf.apply(item);
         if (mark == null) return item;
         FeedFilterCounters.sawKind(ROUTE, MARKED_SUGGESTION);
-        if (!Utils.settingsReady() || !Settings.HIDE_SUGGESTED_POSTS.get()) return item;
+        if (!WeekendFeedSchedule.isWeekdayLockActive()
+                && (!Utils.settingsReady() || !Settings.HIDE_SUGGESTED_POSTS.get())) return item;
         if (sponsoredOf.applyAsInt(item) != 0 || followingOf.applyAsInt(item) != NOT_FOLLOWING) return item;
         FeedFilterCounters.removed(ROUTE, 1, MARKED_SUGGESTION);
         followingTook(MARKED_SUGGESTION);
@@ -1029,6 +1038,10 @@ public final class FeedSuggestions {
      */
     private static Object byAuthor(Object item, Function<Object, String> authorOf, ToIntFunction<Object> typeOf) {
         try {
+            if (PrivateUserFilter.isRuntimeEnforced() && PrivateUserFilter.matchesUsername(authorOf.apply(item))) {
+                typesTookOut = true;
+                return null;
+            }
             if (HiddenAccounts.hidden().isEmpty()) return item;
             if (!HiddenAccounts.hides(authorOf.apply(item))) return item;
             if (HiddenAccounts.keepsKind(item, typeOf)) {
@@ -1090,7 +1103,8 @@ public final class FeedSuggestions {
      */
     private static Object byFollowing(Object item, ToIntFunction<Object> followingOf) {
         try {
-            if (!Utils.settingsReady() || !Settings.ONLY_FOLLOWING.get()) return item;
+            if (!WeekendFeedSchedule.isWeekdayLockActive()
+                    && (!Utils.settingsReady() || !Settings.ONLY_FOLLOWING.get())) return item;
             if (HiddenAccounts.onFavorites()) return item;
             if (followingOf.applyAsInt(item) != NOT_FOLLOWING) return item;
             typesRemoved(NOT_FOLLOWED);
@@ -1116,7 +1130,8 @@ public final class FeedSuggestions {
     private static Object byMark(Object item, Function<Object, String> markOf, ToIntFunction<Object> followingOf,
             ToIntFunction<Object> sponsoredOf) {
         try {
-            if (!Utils.settingsReady() || !Settings.START_ON_FOLLOWING.get()) return item;
+            if (!WeekendFeedSchedule.isWeekdayLockActive()
+                    && (!Utils.settingsReady() || !Settings.START_ON_FOLLOWING.get())) return item;
             if (!FollowingFeed.FOLLOWING.equals(homeFeed())) return item;
             String mark = markOf.apply(item);
             if (mark == null) return item;

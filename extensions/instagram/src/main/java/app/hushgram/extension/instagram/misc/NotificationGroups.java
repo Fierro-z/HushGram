@@ -29,6 +29,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.L10n;
@@ -192,6 +193,9 @@ public final class NotificationGroups {
                      BooleanSupplier on, BooleanSupplier byType, Supplier<Set<String>> muted) {
         try {
             HookStatus.invoked(FamilyNames.NOTIFICATION_GROUPS);
+            if (PrivateUserFilter.isRuntimeEnforced() && PrivateUserFilter.matchesNotification(notification)) {
+                return;
+            }
             String channel = notification == null ? null : notification.getChannelId();
             if (channel != null && muted.get().contains(channel)) {
                 HookStatus.counted(FamilyNames.NOTIFICATION_GROUPS, MUTED);

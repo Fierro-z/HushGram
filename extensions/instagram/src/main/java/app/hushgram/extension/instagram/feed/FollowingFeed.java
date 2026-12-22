@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import app.hushgram.extension.instagram.personal.WeekendFeedSchedule;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.settings.SettingsStatus;
@@ -234,6 +235,7 @@ public final class FollowingFeed {
     public static boolean flag(int enabled) {
         try {
             HookStatus.invoked(FamilyNames.FOLLOWING_FEED);
+            if (WeekendFeedSchedule.isWeekdayLockActive()) return true;
             if (!Utils.settingsReady()) return enabled != 0;
             if (!keptToFollowing() && !ForYouFallback.movedToFollowing()) return enabled != 0;
             if (!loggedFlag) {
@@ -373,9 +375,10 @@ public final class FollowingFeed {
         if (picked && !FOR_YOU.contains(name)) return name;
         try {
             HookStatus.invoked(FamilyNames.FOLLOWING_FEED);
-            if (!Utils.settingsReady()) return name;
-            boolean only = Settings.ONLY_FOLLOWING.get();
-            if (!Settings.START_ON_FOLLOWING.get() && !Settings.START_ON_FAVORITES.get() && !only) {
+            boolean weekdayLock = WeekendFeedSchedule.isWeekdayLockActive();
+            if (!weekdayLock && !Utils.settingsReady()) return name;
+            boolean only = weekdayLock || Settings.ONLY_FOLLOWING.get();
+            if (!weekdayLock && !Settings.START_ON_FOLLOWING.get() && !Settings.START_ON_FAVORITES.get() && !only) {
                 if (picked || !ForYouFallback.movedToFollowing()) return name;
                 HookStatus.counted(FamilyNames.FOLLOWING_FEED, ForYouFallback.OPENED);
                 return FOLLOWING;
@@ -431,9 +434,10 @@ public final class FollowingFeed {
         if (!PLAIN_HOME.equals(asked)) return feed;
         try {
             HookStatus.invoked(FamilyNames.FOLLOWING_FEED);
-            if (!Utils.settingsReady()) return feed;
-            boolean following = Settings.ONLY_FOLLOWING.get();
-            if (!keptToFollowing() && !ForYouFallback.movedToFollowing()) return feed;
+            boolean weekdayLock = WeekendFeedSchedule.isWeekdayLockActive();
+            if (!weekdayLock && !Utils.settingsReady()) return feed;
+            boolean following = weekdayLock || Settings.ONLY_FOLLOWING.get();
+            if (!weekdayLock && !keptToFollowing() && !ForYouFallback.movedToFollowing()) return feed;
             String name = following ? FOLLOWING : PICKER_FOR_YOU;
             Object kept = Enum.valueOf((Class) ((Enum<?>) feed).getDeclaringClass(), name);
             pickedSinceStart = name;
@@ -466,7 +470,10 @@ public final class FollowingFeed {
 
     /** Whether a switch decides what Home starts on: either Following one, or Favorites'. Settings are ready. */
     private static boolean keptToFollowing() {
-        return Settings.START_ON_FOLLOWING.get() || Settings.ONLY_FOLLOWING.get() || Settings.START_ON_FAVORITES.get();
+        return WeekendFeedSchedule.isWeekdayLockActive()
+                || Settings.START_ON_FOLLOWING.get()
+                || Settings.ONLY_FOLLOWING.get()
+                || Settings.START_ON_FAVORITES.get();
     }
 
     /**
@@ -571,8 +578,9 @@ public final class FollowingFeed {
         if (empty != 0) return true;
         try {
             HookStatus.invoked(FamilyNames.FOLLOWING_FEED);
-            if (!Utils.settingsReady()) return false;
-            if (!keptToFollowing() && !ForYouFallback.movedToFollowing()) return false;
+            boolean weekdayLock = WeekendFeedSchedule.isWeekdayLockActive();
+            if (!weekdayLock && !Utils.settingsReady()) return false;
+            if (!weekdayLock && !keptToFollowing() && !ForYouFallback.movedToFollowing()) return false;
             HookStatus.counted(FamilyNames.FOLLOWING_FEED, SOURCE_REPLACED);
             if (!loggedSource) {
                 loggedSource = true;
@@ -618,10 +626,11 @@ public final class FollowingFeed {
         PICKER_ON_FAVORITES.remove();
         try {
             HookStatus.invoked(FamilyNames.FOLLOWING_FEED);
-            if (feeds == null || !Utils.settingsReady()) return;
+            boolean weekdayLock = WeekendFeedSchedule.isWeekdayLockActive();
+            if (feeds == null || (!weekdayLock && !Utils.settingsReady())) return;
             pickerOnFavorites = false;
             if (favoritesStart() && offers(feeds, FAVORITES)) PICKER_ON_FAVORITES.set(Boolean.TRUE);
-            if (!Settings.ONLY_FOLLOWING.get()) return;
+            if (!weekdayLock && !Settings.ONLY_FOLLOWING.get()) return;
             int others = 0;
             for (Object feed : feeds) {
                 if (!FOR_YOU.contains(feedName(feed))) others++;

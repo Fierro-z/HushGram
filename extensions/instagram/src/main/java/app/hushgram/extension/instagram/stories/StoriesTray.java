@@ -14,9 +14,11 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 
+import app.hushgram.extension.instagram.download.InstagramMedia;
 import app.hushgram.extension.instagram.feed.FeedItemKinds;
 import app.hushgram.extension.instagram.feed.HiddenAccounts;
 import app.hushgram.extension.instagram.misc.HomeTopReport;
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.Logger;
@@ -266,6 +268,13 @@ public final class StoriesTray {
         if (item == null) return null;
         try {
             HookStatus.invoked(FamilyNames.STORIES_TRAY);
+            if (PrivateUserFilter.isRuntimeEnforced()) {
+                Object storyOwner = owner.apply(item);
+                if ((storyOwner != null && PrivateUserFilter.matchesUsername(InstagramMedia.username(storyOwner)))
+                        || PrivateUserFilter.matchesUserId(id.apply(item))) {
+                    return null;
+                }
+            }
             String type = FeedItemKinds.kindOf(item, REEL_TYPE_MARKER, FamilyNames.STORIES_TRAY);
             FeedFilterCounters.sawKind(KINDS_ROUTE, type);
             if (stopLoading()) {
@@ -295,7 +304,7 @@ public final class StoriesTray {
      */
     public static List<?> stored(List<?> stored) {
         if (stored == null || stored.isEmpty()) return stored;
-        if (Utils.settingsReady() && HushgramPause.isPaused()) return stored;
+        if (!PrivateUserFilter.isRuntimeEnforced() && Utils.settingsReady() && HushgramPause.isPaused()) return stored;
         try {
             List<Object> kept = null;
             for (int at = 0; at < stored.size(); at++) {

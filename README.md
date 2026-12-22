@@ -1,3 +1,17 @@
+> [!NOTE]
+> **Personal Fork Notice & Credits (GPL-3.0)**
+>
+> This repository (`Fierro-z/HushGram`) is a personal fork of [`SysAdminDoc/HushGram`](https://github.com/SysAdminDoc/HushGram) licensed under **GNU General Public License v3.0**. Full upstream attribution and Section 7 notices are preserved in [LICENSE](LICENSE) and [NOTICE](NOTICE).
+>
+> **Personal additions (hardcoded, no in-app toggles):**
+> 1. **Weekend-only Home "For you"**: Home stays locked to **Following** from Monday 00:00 to Friday 17:59 (local device time); "For you" is available Friday 18:00 through Sunday 23:59. Reels and Explore are untouched.
+> 2. **Local one-way account filter**: client-side SHA-256 filter across feed, reels, stories, comments, search, activity, DMs and push notifications without server-side blocking.
+> 3. **Upstream update alert**: checks `SysAdminDoc/HushGram` once every 24 hours and notifies outside the feed when a newer upstream release is available.
+>
+> **Morphe Manager source:** `github.com/Fierro-z/HushGram`
+>
+> **How to update when upstream releases a new version:** click **Sync fork** on GitHub (or `git pull upstream main`), then run the **Build and Release Personal HushGram** workflow under **Actions**.
+
 ![HushGram. Keep the moments. Cut the noise.](assets/readme-hero.png)
 
 <p align="center">

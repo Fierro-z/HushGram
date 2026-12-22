@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 import app.hushgram.extension.instagram.feed.FeedItemKinds;
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.Logger;
 import app.hushgram.extension.shared.Utils;
@@ -86,11 +87,14 @@ public final class SearchSuggestions {
         try {
             HookStatus.invoked(FamilyNames.EXPLORE_GRID);
             FeedFilterCounters.sawList(ROUTE, items.size());
-            if (!on.getAsBoolean()) return items;
+            boolean enabled = on.getAsBoolean();
+            boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
+            if (!enabled && !privateFilter) return items;
             List<Object> kept = new ArrayList<>(items.size());
             int removed = 0;
             for (Object item : items) {
-                if (item != null && FeedItemKinds.kindIn(item, SUGGESTED, FamilyNames.EXPLORE_GRID) != null) {
+                if (item != null && ((enabled && FeedItemKinds.kindIn(item, SUGGESTED, FamilyNames.EXPLORE_GRID) != null)
+                        || (privateFilter && PrivateUserFilter.matchesObject(item)))) {
                     removed++;
                 } else {
                     kept.add(item);

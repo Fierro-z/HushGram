@@ -90,6 +90,8 @@ import app.hushgram.extension.instagram.misc.LaunchScreen;
 import app.hushgram.extension.instagram.misc.HeaderText;
 import app.hushgram.extension.instagram.misc.AppIcon;
 import app.hushgram.extension.instagram.misc.TextSize;
+import app.hushgram.extension.instagram.personal.PersonalScreenGuard;
+import app.hushgram.extension.instagram.personal.UpstreamUpdateNotifier;
 import app.hushgram.extension.instagram.profile.ActivitySelectAll;
 import app.hushgram.extension.instagram.profile.ProfileTitle;
 import app.hushgram.extension.instagram.stories.StoryButtonsRoom;
@@ -211,6 +213,8 @@ public final class SettingsEntry {
         FeedSaveRow.install(context);
         HideCaptions.install(context);
         FollowingFeed.install(context);
+        PersonalScreenGuard.install(context);
+        UpstreamUpdateNotifier.install(context);
         ReelCorners.install(context);
         StoryCorners.install(context);
         CarouselPeek.install(context);

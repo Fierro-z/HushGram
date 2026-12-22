@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.shared.Logger;
 import app.hushgram.extension.shared.diagnostics.FeedFilterCounters;
@@ -108,11 +109,13 @@ public final class CaptionWordSearch {
             int size = sections.size();
             if (size == 0) return 0;
             List<String> blocked = words.get();
-            if (blocked.isEmpty()) return 0;
+            boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
+            if (blocked.isEmpty() && !privateFilter) return 0;
             FeedFilterCounters.sawList(ROUTE, size);
             boolean accounts = CaptionWordReels.namesAccounts(blocked);
 
             boolean[] goes = new boolean[size];
+            boolean anyPrivateHit = false;
             List<String> authors = new ArrayList<>();
             List<String> captions = new ArrayList<>();
             int matched = 0;
@@ -121,10 +124,12 @@ public final class CaptionWordSearch {
                 if (at >= size) return 0;
                 for (Object media : medias(section, posts, followed)) {
                     String caption = reader.caption(media);
-                    String author = accounts ? reader.author(media) : null;
-                    if (CaptionWordReels.holdsAny(caption, blocked)
+                    String author = (accounts || privateFilter) ? reader.author(media) : null;
+                    boolean privateHit = privateFilter && PrivateUserFilter.matchesUsername(author);
+                    if (privateHit || CaptionWordReels.holdsAny(caption, blocked)
                             || accounts && CaptionWordReels.postedByAny(author, blocked)) {
                         goes[at] = true;
+                        if (privateHit) anyPrivateHit = true;
                         authors.add(author);
                         captions.add(caption);
                     }
@@ -133,7 +138,7 @@ public final class CaptionWordSearch {
             }
             // A list that changed size while it was read isn't one this can take from.
             if (at != size || matched == 0) return 0;
-            if (matched == size) {
+            if (matched == size && !anyPrivateHit) {
                 FeedFilterCounters.sawKind(ROUTE, CaptionWordReels.PAGE_KEPT);
                 Logger.printDebug(() -> "Caption word search: kept a page of " + size + " where every section matched");
                 return 0;

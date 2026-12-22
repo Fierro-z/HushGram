@@ -16,6 +16,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.UnaryOperator;
 
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.Utils;
@@ -347,7 +348,7 @@ public final class HiddenChats {
 
     /** [summaries] as they are when none is [hidden], and otherwise a copy without those, counted when [counted] isn't null. */
     private static List<Object> without(List<Object> summaries, Set<String> hidden, String counted) {
-        if (hidden.isEmpty() || summaries.isEmpty()) return summaries;
+        if ((hidden.isEmpty() && !PrivateUserFilter.isRuntimeEnforced()) || summaries.isEmpty()) return summaries;
         ArrayList<Object> shown = shown(summaries, hidden);
         if (shown.size() == summaries.size()) return summaries;
         if (counted != null) HookStatus.counted(FamilyNames.MESSAGES_LOCK, counted);
@@ -364,7 +365,7 @@ public final class HiddenChats {
             HookStatus.invoked(FamilyNames.MESSAGES_LOCK);
             if (summaries == null || summaries.isEmpty()) return summaries;
             Set<String> hidden = ids();
-            if (hidden.isEmpty()) return summaries;
+            if (hidden.isEmpty() && !PrivateUserFilter.isRuntimeEnforced()) return summaries;
             ArrayList<Object> shown = shown(summaries, hidden);
             if (shown.size() != summaries.size()) HookStatus.counted(FamilyNames.MESSAGES_LOCK, LEFT_OUT_BADGE);
             return shown;
@@ -394,8 +395,10 @@ public final class HiddenChats {
 
     /** A new list of the summaries whose chats aren't hidden, in their order. */
     private static ArrayList<Object> shown(List<Object> summaries, Set<String> hidden) {
+        boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
         ArrayList<Object> shown = new ArrayList<>(summaries.size());
         for (Object summary : summaries) {
+            if (privateFilter && PrivateUserFilter.matchesObject(summary)) continue;
             String id = idOf(summary);
             if (id == null || !hidden.contains(id)) shown.add(summary);
         }
@@ -558,10 +561,13 @@ public final class HiddenChats {
             HookStatus.invoked(FamilyNames.MESSAGES_LOCK);
             if (results == null || results.isEmpty()) return results;
             Set<String> hidden = ids();
-            if (hidden.isEmpty()) return results;
+            boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
+            if (hidden.isEmpty() && !privateFilter) return results;
             List<Object> shown = new ArrayList<>(results.size());
             for (Object result : results) {
-                if (!inHiddenChat(result, hidden)) shown.add(result);
+                if (!inHiddenChat(result, hidden) && !(privateFilter && PrivateUserFilter.matchesObject(result))) {
+                    shown.add(result);
+                }
             }
             if (shown.size() == results.size()) return results;
             HookStatus.counted(FamilyNames.MESSAGES_LOCK, LEFT_OUT_SEARCH);
@@ -578,10 +584,13 @@ public final class HiddenChats {
             HookStatus.invoked(FamilyNames.MESSAGES_LOCK);
             if (hits == null || hits.isEmpty()) return hits;
             Set<String> hidden = ids();
-            if (hidden.isEmpty()) return hits;
+            boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
+            if (hidden.isEmpty() && !privateFilter) return hits;
             ArrayList<Object> shown = new ArrayList<>(hits.size());
             for (Object hit : hits) {
-                if (!inHiddenChat(hit, hidden)) shown.add(hit);
+                if (!inHiddenChat(hit, hidden) && !(privateFilter && PrivateUserFilter.matchesObject(hit))) {
+                    shown.add(hit);
+                }
             }
             if (shown.size() == hits.size()) return hits;
             HookStatus.counted(FamilyNames.MESSAGES_LOCK, LEFT_OUT_SEARCH);
@@ -603,10 +612,13 @@ public final class HiddenChats {
             HookStatus.invoked(FamilyNames.MESSAGES_LOCK);
             if (entries == null || entries.isEmpty()) return entries;
             Set<String> hidden = ids();
-            if (hidden.isEmpty()) return entries;
+            boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
+            if (hidden.isEmpty() && !privateFilter) return entries;
             List<Object> shown = new ArrayList<>(entries.size());
             for (Object entry : entries) {
-                if (!recentInHiddenChat(entry, hidden)) shown.add(entry);
+                if (!recentInHiddenChat(entry, hidden) && !(privateFilter && PrivateUserFilter.matchesObject(entry))) {
+                    shown.add(entry);
+                }
             }
             if (shown.size() == entries.size()) return entries;
             HookStatus.counted(FamilyNames.MESSAGES_LOCK, LEFT_OUT_RECENTS);

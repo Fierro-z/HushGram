@@ -14,6 +14,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import app.hushgram.extension.instagram.download.InstagramMedia;
+import app.hushgram.extension.instagram.personal.PrivateUserFilter;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.Logger;
@@ -213,7 +214,8 @@ public final class CaptionWordReels {
             if (size == 0) return items;
             List<String> blocked = words.get();
             CaptionLanguage.Rule other = language.get();
-            if (blocked.isEmpty() && other == null) return items;
+            boolean privateFilter = PrivateUserFilter.isRuntimeEnforced();
+            if (blocked.isEmpty() && other == null && !privateFilter) return items;
             boolean accounts = namesAccounts(blocked);
 
             boolean[] goes = new boolean[size];
@@ -229,10 +231,12 @@ public final class CaptionWordReels {
                 boolean firstReel = media != null && reels == 0;
                 if (media != null) reels++;
                 String caption = media == null ? null : reader.caption(media);
-                boolean hit = holdsAny(caption, blocked)
+                boolean privateHit = privateFilter && media != null
+                        && PrivateUserFilter.matchesUsername(reader.author(media));
+                boolean hit = privateHit || holdsAny(caption, blocked)
                         || accounts && media != null && postedByAny(reader.author(media), blocked);
                 boolean foreignHit = !hit && other != null && other.isOther(caption);
-                if ((hit || foreignHit) && ReelsAdds.keepsOpening(held, firstReel, route, "Caption word reels")) {
+                if (!privateHit && (hit || foreignHit) && ReelsAdds.keepsOpening(held, firstReel, route, "Caption word reels")) {
                     hit = false;
                     foreignHit = false;
                 }
@@ -397,7 +401,7 @@ public final class CaptionWordReels {
      */
     public static boolean commentsOn() {
         try {
-            return !commentWordsWhenOn().isEmpty();
+            return PrivateUserFilter.isRuntimeEnforced() || !commentWordsWhenOn().isEmpty();
         } catch (Throwable failure) {
             HookStatus.threw(FamilyNames.CAPTION_WORD_REELS, "comment rows", failure);
             return false;
@@ -417,6 +421,10 @@ public final class CaptionWordReels {
     static boolean dropsComment(String text, Object user, Function<Object, String> username,
                                 Supplier<List<String>> words) {
         try {
+            if (PrivateUserFilter.isRuntimeEnforced()) {
+                if (user != null && PrivateUserFilter.matchesUsername(username.apply(user))) return true;
+                if (PrivateUserFilter.mentionsTarget(text)) return true;
+            }
             List<String> blocked = words.get();
             if (blocked.isEmpty()) return false;
             boolean hit = holdsAny(text, blocked)
