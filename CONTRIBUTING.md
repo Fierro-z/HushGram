@@ -4,7 +4,7 @@ Bug reports, fixes for a new Instagram build, new patches and pull requests are 
 
 If you open an issue, include:
 
-- the Instagram version and build number you patched (APKMirror shows both, for example 459.0.0.47.68, build 386513489)
+- the Instagram version and build number you patched (APKMirror shows both, for example 460.0.0.45.74, build 386614099)
 - the Morphe Manager version and the HushGram version
 - the patches you selected
 - what you expected and what happened, with steps to get there
@@ -22,7 +22,7 @@ When the behavior is unclear, compare the original Meta-signed Instagram build w
 
 ## Building and checking
 
-Read the README's build section first. Gradle needs `GITHUB_ACTOR` and `GITHUB_TOKEN` (a token with `read:packages`) to fetch the Morphe patcher. Run `:patches:generatePatchesList` before `:patches:buildAndroid`.
+Read the README's build section first. The build needs no GitHub token: the Morphe patcher comes from Maven Central, and the build leaves out the GitHub Packages registry even when `GITHUB_TOKEN` is set. It runs on Gradle 9.9.4, Android Gradle Plugin 9.5.3 and Kotlin 2.4.21, with Morphe patcher 2.9.1, and local patch checks need Morphe Desktop 2.8.0 or newer. Run `:patches:generatePatchesList` before `:patches:buildAndroid`.
 
 Before a change goes in:
 

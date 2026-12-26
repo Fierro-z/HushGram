@@ -5,9 +5,10 @@
 package app.morphe.patches.instagram.feed.hold
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.feed.tap.FEED_TAP_HANDLER_STRING
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -41,37 +42,40 @@ internal const val STRIP = "$FEED_HOLD->strip(D)D"
  */
 // 456 renumbered the whole config from 455's 0x810ead (config index -29, slot -43), as 455 did from
 // 454's 0x810ec4 (config index -23, slot -33).
-// 459 moved it from 458's 0x810e4300025089.
-internal const val HOLD_FLAG = 0x810e1d00025009L
+// 460 moved it from 459's 0x810e1d00025009.
+internal const val HOLD_FLAG = 0x810deb00024fabL
 
 /**
  * One for each kind of post the press entry tells apart. It picks one in a branch and reads
  * whichever it picked in one place.
  */
-// 459 moved them from 458's 0x810e430004508b, 0x810e430005508c and 0x810e430003508a.
-internal val KIND_FLAGS = listOf(0x810e1d0004500bL, 0x810e1d0005500cL, 0x810e1d0003500aL)
+// 460 moved them from 459's 0x810e1d0004500b, 0x810e1d0005500c and 0x810e1d0003500a.
+internal val KIND_FLAGS = listOf(0x810deb00044fadL, 0x810deb00054faeL, 0x810deb00034facL)
 
 /** The speed-up itself, and a carousel's, which skips the other. */
-// 459 moved it from 458's 0x810e4300015088.
-internal const val FAST_FLAG = 0x810e1d00015008L
-// 459 moved it from 458's 0x810e4300005087.
-internal const val CAROUSEL_FLAG = 0x810e1d00005007L
+// 460 moved it from 459's 0x810e1d00015008.
+internal const val FAST_FLAG = 0x810deb00014faaL
+// 460 moved it from 459's 0x810e1d00005007.
+internal const val CAROUSEL_FLAG = 0x810deb00004fa9L
 
 /** Whether the strip along each side where a hold counts is a fixed width, about 50dp. */
-// 459 moved it from 458's 0x20810e430006508d.
-internal const val FIXED_STRIP_FLAG = 0x20810e1d0006500dL
+// 460 moved it from 459's 0x20810e1d0006500d.
+internal const val FIXED_STRIP_FLAG = 0x20810deb00064fafL
 
 /** The strip as a share of the video's width, when it isn't fixed. Read as a double on every 456 build. */
-// 459 moved it from 458's 0x840e4300070364.
-internal const val STRIP_FLAG = 0x840e1d00070366L
+// 460 moved it from 459's 0x840e1d00070366.
+internal const val STRIP_FLAG = 0x840deb00070368L
 
 /**
  * Turns on Instagram's own hold for 2x on feed videos, which it keeps behind server flags in the
  * feed's press entry, and makes the whole video count for it. In the default selection with its
  * switch off.
+ *
+ * Speed button on feed videos (#976) rides on the same speed reset: see [addFeedSpeedButtonWhereItFits]. A build
+ * without the reads it needs goes in without the button, and its switch isn't offered.
  */
 @Suppress("unused")
-val holdFeedVideoFastPatch = bytecodePatch(
+val holdFeedVideoFastPatch = patch(
     name = "Hold for 2x on feed videos",
     description = "Press and hold a video in a feed to play it at 2x with Instagram's own speed-up, and let go " +
         "for normal speed, or keep it at 2x until you hold it again (every hold, or only one of about 3 seconds). " +
@@ -88,6 +92,7 @@ val holdFeedVideoFastPatch = bytecodePatch(
         val lock = findFeedLock(hold.press)
         holdFast(hold)
         lockFast(lock)
+        addFeedSpeedButtonWhereItFits(lock)
         enableStatus("feedHoldFast")
     }
 }
@@ -109,14 +114,14 @@ internal class FeedHold(
 private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
 
 private const val VIEW = "Landroid/view/View;"
-private val BytecodePatchContext.MEDIA: String get() = modelMedia
+private val MEDIA: String get() = modelMedia
 
 /**
  * The feed tap handler's class holds the press entry, its one instance void (View, Media, point,
  * holder, state) method (or (View, Media, point, state), as on 451): the same lookup the feed tap
  * pause patch makes. Fails when there isn't exactly one of each.
  */
-internal fun BytecodePatchContext.feedPressEntry(): Method {
+internal fun feedPressEntry(): Method {
     val handlers = classesLoadingString(FEED_TAP_HANDLER_STRING).flatMap { it.methods }.filter { method ->
         val p = method.parameterTypes.map(Any::toString)
         !AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" && method.implementation != null &&
@@ -141,7 +146,7 @@ internal fun BytecodePatchContext.feedPressEntry(): Method {
  * The [feedPressEntry], and in it the call to the static helper that alone reads [HOLD_FLAG], and
  * one read of each other flag. Fails before anything changes when any of it isn't so.
  */
-internal fun BytecodePatchContext.findFeedHold(): FeedHold {
+internal fun findFeedHold(): FeedHold {
     val press = feedPressEntry()
     val where = "${press.definingClass}->${press.name}"
     fun FlagLoad.inPress() = type == press.definingClass && name == press.name &&
@@ -184,7 +189,7 @@ internal fun BytecodePatchContext.findFeedHold(): FeedHold {
  * call's hook goes in last, after the flags' writes, at an index none of them can move: every flag
  * is read after the call on each build seen, and [answerFlagLoads] writes below its reads.
  */
-internal fun BytecodePatchContext.holdFast(found: FeedHold) {
+internal fun holdFast(found: FeedHold) {
     if (found.loads.any { (load, _) -> load.loadAt <= found.holdCall }) {
         refuse("${found.press.definingClass}->${found.press.name} reads a hold flag before it calls the hold helper")
     }

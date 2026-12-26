@@ -76,8 +76,8 @@ class SwipeToProfileHookTest {
     fun theGateGoesThroughTheExtensionRightAfterItIsRead() {
         val context = PatchContexts.of(listOf(check()))
 
-        val gate = context.findSwipeGate()
-        context.hookSwipeGate(gate)
+        val gate = findSwipeGate()
+        hookSwipeGate(gate)
 
         assertEquals(2, gate.moveResult)
         assertEquals(0, gate.register)
@@ -89,8 +89,8 @@ class SwipeToProfileHookTest {
     fun aGateAnswerAboveV15IsHandedOverInItsOwnRegister() {
         val context = PatchContexts.of(listOf(check(register = 20)))
 
-        val gate = context.findSwipeGate()
-        context.hookSwipeGate(gate)
+        val gate = findSwipeGate()
+        hookSwipeGate(gate)
 
         assertEquals(20, gate.register)
         assertHooked("stand-in", context.mutableClassDefBy(CHECK).methods.single(), gate)
@@ -137,10 +137,10 @@ class SwipeToProfileHookTest {
     fun theWalkAndThePagerInputGoThroughTheExtension() {
         val context = PatchContexts.of(panelClasses() + ExtensionDex.classDef(SWIPE_TARGETS))
 
-        val panel = context.findProfilePanel()
-        val pagers = context.findPagerHandling(panel.touch)
-        context.hookPagerHandling(panel.touch, pagers)
-        context.hookProfilePanel(panel)
+        val panel = findProfilePanel()
+        val pagers = findPagerHandling(panel.touch)
+        hookPagerHandling(panel.touch, pagers)
+        hookProfilePanel(panel)
 
         assertEquals(WALK_REF, pagers.walk.toString())
         assertEquals("$VIEW_PAGER->A09:Z", pagers.pagerInput.toString())
@@ -150,24 +150,24 @@ class SwipeToProfileHookTest {
 
     @Test
     fun aContainerWithoutThePagerFlagSetterFailsThePatch() {
-        refuses("has no $PAGER_CHECK_SETTER") { PatchContexts.of(panelClasses(pagerSetter = false)).let { it.findPagerHandling(it.findProfilePanel().touch) } }
+        refuses("has no $PAGER_CHECK_SETTER") { PatchContexts.of(panelClasses(pagerSetter = false)).let { PatchContexts.on(it) { findPagerHandling(findProfilePanel().touch) } } }
     }
 
     @Test
     fun aWalkNotHandedTheFlagFailsThePatch() {
-        refuses("doesn't hand the walk") { PatchContexts.of(panelClasses(walkHanded = false)).let { it.findPagerHandling(it.findProfilePanel().touch) } }
+        refuses("doesn't hand the walk") { PatchContexts.of(panelClasses(walkHanded = false)).let { PatchContexts.on(it) { findPagerHandling(findProfilePanel().touch) } } }
     }
 
     @Test
     fun aWideWriteOverTheHandedFlagFailsThePatch() {
         refuses("doesn't hand the walk") {
-            PatchContexts.of(panelClasses(afterMove = "const-wide/16 v6, 0x0")).let { it.findPagerHandling(it.findProfilePanel().touch) }
+            PatchContexts.of(panelClasses(afterMove = "const-wide/16 v6, 0x0")).let { PatchContexts.on(it) { findPagerHandling(findProfilePanel().touch) } }
         }
     }
 
     @Test
     fun twoPagerInputCallsFailThePatch() {
-        refuses("found 2") { PatchContexts.of(panelClasses(inputCalls = 2)).let { it.findPagerHandling(it.findProfilePanel().touch) } }
+        refuses("found 2") { PatchContexts.of(panelClasses(inputCalls = 2)).let { PatchContexts.on(it) { findPagerHandling(findProfilePanel().touch) } } }
     }
 
     /** Each tab change is bracketed by the two calls, the stubs read the right panel, and the touch check's camera gate stays Instagram's. */
@@ -175,8 +175,8 @@ class SwipeToProfileHookTest {
     fun theRightPanelIsTurnedOnForReelsAndTheCameraIsLeftAlone() {
         val context = PatchContexts.of(panelClasses() + ExtensionDex.classDef(SWIPE_TARGETS))
 
-        val panel = context.findProfilePanel()
-        context.hookProfilePanel(panel)
+        val panel = findProfilePanel()
+        hookProfilePanel(panel)
 
         assertEquals("$SWIPE_CONTAINER->A0E:$PANEL_TYPE", panel.panel.toString())
         assertEquals("$SWIPE_CONTAINER->A02($CONTROLLER$SWIPE_CONTAINER$PANEL_TYPE$PANEL_TYPE${PANEL_TYPE}DD)V", panel.setter.toString())
@@ -197,8 +197,8 @@ class SwipeToProfileHookTest {
     fun aPanelSwitchTakingItsFloatFirstIsHandedThePositionFirst() {
         val context = PatchContexts.of(panelClasses(floatFirst = true) + ExtensionDex.classDef(SWIPE_TARGETS))
 
-        val panel = context.findProfilePanel()
-        context.hookProfilePanel(panel)
+        val panel = findProfilePanel()
+        hookProfilePanel(panel)
 
         assertEquals("the switch, its float first", FLOAT_FIRST_TOGGLE, panel.toggle.toString())
         assertEquals("the container, the panel's position, on or off", listOf(0, 1, 2), turnArguments(context, panel))
@@ -208,7 +208,7 @@ class SwipeToProfileHookTest {
     /** A gate whose answer goes to the switch as its float's argument isn't the panel gate. */
     @Test
     fun aGateAnswerHandedAsTheSwitchsOtherArgumentFailsThePatch() {
-        refuses("found 0") { PatchContexts.of(panelClasses(floatFirst = true, answerHandedFirst = true)).findProfilePanel() }
+        refuses("found 0") { PatchContexts.of(panelClasses(floatFirst = true, answerHandedFirst = true)).let { _ -> findProfilePanel() } }
     }
 
     /**
@@ -220,8 +220,8 @@ class SwipeToProfileHookTest {
     fun aPanelFlagReadInAnOutlinedStaticIsTheOneItReads() {
         val context = PatchContexts.of(panelClasses(outlinedOnCheck = true) + ExtensionDex.classDef(SWIPE_TARGETS))
 
-        val panel = context.findProfilePanel()
-        context.hookProfilePanel(panel)
+        val panel = findProfilePanel()
+        hookProfilePanel(panel)
 
         assertEquals("$PANEL_TYPE->A00:Z", panel.panelOn.toString())
         assertEquals("$SWIPE_CONTAINER->A0E:$PANEL_TYPE", panel.panel.toString())
@@ -231,7 +231,7 @@ class SwipeToProfileHookTest {
     /** An outlined panel check reading two boolean fields doesn't say which is the panel's. */
     @Test
     fun anOutlinedPanelCheckReadingTwoFlagsFailsThePatch() {
-        refuses("reads 2 boolean fields, expected one") { PatchContexts.of(panelClasses(outlinedOnCheck = true, outlinedFlags = 2)).findProfilePanel() }
+        refuses("reads 2 boolean fields, expected one") { PatchContexts.of(panelClasses(outlinedOnCheck = true, outlinedFlags = 2)).let { _ -> findProfilePanel() } }
     }
 
     /**
@@ -253,8 +253,8 @@ class SwipeToProfileHookTest {
     fun aTabChangeAskingWhetherItsReelsReadsTheTabThroughTheGetterBesideTheQuestion() {
         val context = PatchContexts.of(panelClasses(tabQuestion = true) + ExtensionDex.classDef(SWIPE_TARGETS))
 
-        val panel = context.findProfilePanel()
-        context.hookProfilePanel(panel)
+        val panel = findProfilePanel()
+        hookProfilePanel(panel)
 
         assertEquals("$HOST->A08()$TAB", panel.currentTab.toString())
         assertEquals("$TAB->A08:$TAB", panel.reelsTab.toString())
@@ -268,9 +268,9 @@ class SwipeToProfileHookTest {
     fun theSetUpBuildsTheRightPanelThroughTheExtension() {
         val context = PatchContexts.of(panelClasses() + ExtensionDex.classDef(SWIPE_TARGETS))
 
-        val panel = context.findProfilePanel()
-        val setUp = context.findPanelSetUp(panel)
-        context.hookPanelSetUp(setUp)
+        val panel = findProfilePanel()
+        val setUp = findPanelSetUp(panel)
+        hookPanelSetUp(setUp)
 
         assertEquals("A0I", setUp.method.name)
         assertEquals(4, setUp.answer)
@@ -286,81 +286,110 @@ class SwipeToProfileHookTest {
     @Test
     fun aSetUpThatDoesntFlipTheAnswerFailsThePatch() {
         refuses("leave out the right panel on one session gate's answer, found 0") {
-            PatchContexts.of(panelClasses(flip = false)).let { it.findPanelSetUp(it.findProfilePanel()) }
+            PatchContexts.of(panelClasses(flip = false)).let { PatchContexts.on(it) { findPanelSetUp(findProfilePanel()) } }
         }
     }
 
     @Test
     fun aSetUpHandingThePanelsTwiceFailsThePatch() {
         refuses("hand the container its panels once, found 2") {
-            PatchContexts.of(panelClasses(setterCalls = 2)).let { it.findPanelSetUp(it.findProfilePanel()) }
+            PatchContexts.of(panelClasses(setterCalls = 2)).let { PatchContexts.on(it) { findPanelSetUp(findProfilePanel()) } }
         }
     }
 
     @Test
     fun aRightPanelBuiltOnAnotherViewFailsThePatch() {
-        refuses("found 0") { PatchContexts.of(panelClasses(builtOnView = false)).let { it.findPanelSetUp(it.findProfilePanel()) } }
+        refuses("found 0") { PatchContexts.of(panelClasses(builtOnView = false)).let { PatchContexts.on(it) { findPanelSetUp(findProfilePanel()) } } }
     }
 
     @Test
     fun aPanelSwitchThatDoesntReadTheRightPanelFailsThePatch() {
-        refuses("doesn't read the right panel") { PatchContexts.of(panelClasses(toggleReadsRight = false)).findProfilePanel() }
+        refuses("doesn't read the right panel") { PatchContexts.of(panelClasses(toggleReadsRight = false)).let { _ -> findProfilePanel() } }
     }
 
     @Test
     fun aBuildWithoutTheContainerFailsThePatch() {
-        refuses("has no $SWIPE_CONTAINER") { PatchContexts.of(panelClasses().filterNot { it.type == SWIPE_CONTAINER }).findProfilePanel() }
+        refuses("has no $SWIPE_CONTAINER") { PatchContexts.of(panelClasses().filterNot { it.type == SWIPE_CONTAINER }).let { _ -> findProfilePanel() } }
     }
 
     @Test
     fun aTouchCheckHandingTheSwitchTwoGatesFailsThePatch() {
-        refuses("found 2") { PatchContexts.of(panelClasses(gates = 2)).findProfilePanel() }
+        refuses("found 2") { PatchContexts.of(panelClasses(gates = 2)).let { _ -> findProfilePanel() } }
     }
 
     @Test
     fun aSecondCallerOfTheGateFailsThePatch() {
-        refuses("found 2") { PatchContexts.of(panelClasses(secondCaller = true)).findProfilePanel() }
+        refuses("found 2") { PatchContexts.of(panelClasses(secondCaller = true)).let { _ -> findProfilePanel() } }
+    }
+
+    /**
+     * 460 dropped the panel gate's own flag, which left the static it asked first, shared by hundreds of methods
+     * (LX/02zc;->A03 on 386614099): the tab change is the one asking it that works the panel switch too, and the
+     * tab it asks about is the one it loaded at its start, not the last one it loaded before asking.
+     */
+    @Test
+    fun aSharedStaticGateLeadsToTheTabChangeWorkingThePanelSwitch() {
+        val context = PatchContexts.of(
+            panelClasses(floatFirst = true, tabQuestion = true, sharedGate = true, secondCaller = true) + ExtensionDex.classDef(SWIPE_TARGETS),
+        )
+
+        val panel = findProfilePanel()
+        hookProfilePanel(panel)
+
+        assertEquals("A0O", panel.tabChange.name)
+        assertEquals("$TAB->A08:$TAB", panel.reelsTab.toString())
+        assertEquals("$HOST->A08()$TAB", panel.currentTab.toString())
+        assertPanelHooked("stand-in", context, panel, returns = 2)
+    }
+
+    @Test
+    fun aSecondCallerOfASharedGateWorkingTheSwitchFailsThePatch() {
+        refuses("one caller working the panel switch besides the touch check, found 2") {
+            PatchContexts.of(
+                panelClasses(floatFirst = true, tabQuestion = true, sharedGate = true, secondCaller = true, secondCallerSwitches = true),
+            ).let { _ -> findProfilePanel() }
+        }
     }
 
     @Test
     fun aPanelFlagTheExtensionCantReadFailsThePatch() {
-        refuses("isn't public") { PatchContexts.of(panelClasses(publicFlag = false)).findProfilePanel() }
+        refuses("isn't public") { PatchContexts.of(panelClasses(publicFlag = false)).let { _ -> findProfilePanel() } }
     }
 
     @Test
     fun aBuildWithoutTheCheckFailsThePatch() {
-        refuses("found 0") { PatchContexts.of(listOf(check(loadsName = false))).findSwipeGate() }
+        refuses("found 0") { PatchContexts.of(listOf(check(loadsName = false))).let { _ -> findSwipeGate() } }
     }
 
     @Test
     fun twoChecksFailThePatch() {
-        refuses("found 2") { PatchContexts.of(listOf(check(), check("Lfixture/OtherCheck;"))).findSwipeGate() }
+        refuses("found 2") { PatchContexts.of(listOf(check(), check("Lfixture/OtherCheck;"))).let { _ -> findSwipeGate() } }
     }
 
     /** A static method loading the name, as 456's class initializer is, isn't taken for the check. */
     @Test
     fun aStaticMethodLoadingTheNameIsNotTheCheck() {
-        refuses("found 0") { PatchContexts.of(listOf(check(static = true))).findSwipeGate() }
+        refuses("found 0") { PatchContexts.of(listOf(check(static = true))).let { _ -> findSwipeGate() } }
     }
 
     @Test
     fun aCheckWithoutTheSessionGateFailsThePatch() {
-        refuses("found 0") { PatchContexts.of(listOf(check(gates = 0))).findSwipeGate() }
+        refuses("found 0") { PatchContexts.of(listOf(check(gates = 0))).let { _ -> findSwipeGate() } }
     }
 
     @Test
     fun aCheckWithTwoSessionGatesFailsThePatch() {
-        refuses("found 2") { PatchContexts.of(listOf(check(gates = 2))).findSwipeGate() }
+        refuses("found 2") { PatchContexts.of(listOf(check(gates = 2))).let { _ -> findSwipeGate() } }
     }
 
     @Test
     fun aGateNotBranchedOnWithIfNezFailsThePatch() {
-        refuses("doesn't branch on the answer") { PatchContexts.of(listOf(check(branch = Opcode.IF_EQZ))).findSwipeGate() }
+        refuses("doesn't branch on the answer") { PatchContexts.of(listOf(check(branch = Opcode.IF_EQZ))).let { _ -> findSwipeGate() } }
     }
 
     @Test
     fun aBranchLandingOnTheGateBranchFailsThePatch() {
-        refuses("jumps between") { PatchContexts.of(listOf(check(jumpIn = true))).findSwipeGate() }
+        refuses("jumps between") { PatchContexts.of(listOf(check(jumpIn = true))).let { _ -> findSwipeGate() } }
     }
 
     /** In each declared build: the one gate, read in the one check, with the extension's answer taking its place. */
@@ -369,8 +398,8 @@ class SwipeToProfileHookTest {
     fun aRightSwipeOnTheProfileIsAskedFirstInEveryScreensTouch() {
         val context = PatchContexts.of(closeClasses())
 
-        val close = context.findProfileClose()
-        context.hookProfileClose(close)
+        val close = findProfileClose()
+        hookProfileClose(close)
 
         assertCloseHooked("stand-in", context, close)
         assertEquals(0, context.mutated(close.touch).implementation!!.instructions.indexOfFirst { it.names(CLOSES_PROFILE_HOOK) })
@@ -381,8 +410,8 @@ class SwipeToProfileHookTest {
     fun tapToPlaysClockStaysFirstInTheTouch() {
         val context = PatchContexts.of(closeClasses(tapClock = true))
 
-        val close = context.findProfileClose()
-        context.hookProfileClose(close)
+        val close = findProfileClose()
+        hookProfileClose(close)
 
         val code = context.mutated(close.touch).implementation!!.instructions.toList()
         assertTrue(code[0].names(TAP_CLOCK))
@@ -392,38 +421,38 @@ class SwipeToProfileHookTest {
 
     @Test
     fun aBuildWithoutTheBaseScreenFailsThePatch() {
-        refuses("no $FRAGMENT_ACTIVITY") { PatchContexts.of(closeClasses(activity = false)).findProfileClose() }
+        refuses("no $FRAGMENT_ACTIVITY") { PatchContexts.of(closeClasses(activity = false)).let { _ -> findProfileClose() } }
     }
 
     @Test
     fun aBaseScreenWithoutATouchDispatchOfItsOwnFailsThePatch() {
-        refuses("one dispatchTouchEvent of its own, found 0") { PatchContexts.of(closeClasses(touch = false)).findProfileClose() }
+        refuses("one dispatchTouchEvent of its own, found 0") { PatchContexts.of(closeClasses(touch = false)).let { _ -> findProfileClose() } }
     }
 
     @Test
     fun aTouchDispatchWithoutALocalFailsThePatch() {
-        refuses("no local register") { PatchContexts.of(closeClasses(locals = 0)).findProfileClose() }
+        refuses("no local register") { PatchContexts.of(closeClasses(locals = 0)).let { _ -> findProfileClose() } }
     }
 
     @Test
     fun aTouchDispatchJumpingBackToItsStartFailsThePatch() {
-        refuses("jumps back to its start") { PatchContexts.of(closeClasses(loopsBack = true)).findProfileClose() }
+        refuses("jumps back to its start") { PatchContexts.of(closeClasses(loopsBack = true)).let { _ -> findProfileClose() } }
     }
 
     /** With Tap to play's call first the close goes right after it, so a jump landing there would skip the close. */
     @Test
     fun aTouchDispatchJumpingBackPastTapToPlaysCallFailsThePatch() {
-        refuses("jumps back to its start") { PatchContexts.of(closeClasses(tapClock = true, loopsBack = true)).findProfileClose() }
+        refuses("jumps back to its start") { PatchContexts.of(closeClasses(tapClock = true, loopsBack = true)).let { _ -> findProfileClose() } }
     }
 
     @Test
     fun aBuildWithoutTheProfileFailsThePatch() {
-        refuses("no $PROFILE_FRAGMENT") { PatchContexts.of(closeClasses(profile = false)).findProfileClose() }
+        refuses("no $PROFILE_FRAGMENT") { PatchContexts.of(closeClasses(profile = false)).let { _ -> findProfileClose() } }
     }
 
     @Test
     fun aProfileWithoutAResumeOfItsOwnFailsThePatch() {
-        refuses("$PROFILE_FRAGMENT has no onResume()") { PatchContexts.of(closeClasses(resume = false)).findProfileClose() }
+        refuses("$PROFILE_FRAGMENT has no onResume()") { PatchContexts.of(closeClasses(resume = false)).let { _ -> findProfileClose() } }
     }
 
     @Test
@@ -453,11 +482,11 @@ class SwipeToProfileHookTest {
                 ExtensionDex.classDef(SETTINGS_STATUS) + ExtensionDex.classDef(SWIPE_TARGETS),
         )
 
-        val gate = context.findSwipeGate()
-        val panel = context.findProfilePanel()
-        val setUp = context.findPanelSetUp(panel)
-        val pagers = context.findPagerHandling(panel.touch)
-        val close = context.findProfileClose()
+        val gate = findSwipeGate()
+        val panel = findProfilePanel()
+        val setUp = findPanelSetUp(panel)
+        val pagers = findPagerHandling(panel.touch)
+        val close = findProfileClose()
         val returns = panel.tabChange.implementation!!.instructions.count { it.opcode == Opcode.RETURN_VOID }
         swipeToProfilePatch.execute(context)
         assertCloseHooked("$label $FRAGMENT_ACTIVITY->dispatchTouchEvent", context, close)
@@ -472,9 +501,9 @@ class SwipeToProfileHookTest {
     }
 
     /**
-     * The container, the classes of the methods calling a session gate its touch check calls, the
-     * classes those and the container keep in fields or take as parameters, the walk's class and
-     * the pager, as [bundle] has them.
+     * The container, the classes of the methods calling a session gate its touch check calls and its
+     * panel switch, the classes those and the container keep in fields or take as parameters, the
+     * walk's class and the pager, as [bundle] has them.
      */
     private fun fixturePanelClasses(bundle: File): List<ClassDef> {
         val container = FixtureDex.classes(bundle, setOf(SWIPE_CONTAINER)).values.single()
@@ -487,7 +516,8 @@ class SwipeToProfileHookTest {
         val owners = gates.map { it.definingClass }.toSet()
         val asked = gates.map { it.toString() }.toSet()
         val callers = FixtureDex.methodsWhere(bundle, { dex -> dex.typeSection.any { it in owners } }) { method ->
-            method.implementation?.instructions?.any { it.called()?.toString() in asked } == true
+            val calls = method.implementation?.instructions?.mapNotNull { it.called() }.orEmpty()
+            calls.any { it.toString() in asked } && calls.any { it.definingClass == SWIPE_CONTAINER && it.parameterTypes.map(CharSequence::toString).sorted() == listOf("F", "Z") }
         }
         val hosts = FixtureDex.classes(bundle, callers.map { it.definingClass }.toSet() - SWIPE_CONTAINER).values
         // 455's gate caller is a panel update taking nothing, so the tab it compares with comes in
@@ -672,6 +702,7 @@ class SwipeToProfileHookTest {
         const val HOST = "Lfixture/Host;"
         const val CONTROLLER = "Lfixture/Controller;"
         const val PANEL_GATE = "Lfixture/PanelGate;->A08($SESSION)Z"
+        const val SHARED_GATE = "Lfixture/Homecoming;->A03($SESSION)Z"
         const val NEW_TAB_BAR = "Lfixture/Nav;->A05($SESSION)Z"
         const val TOGGLE = "$SWIPE_CONTAINER->A05(ZF)V"
         const val FLOAT_FIRST_TOGGLE = "$SWIPE_CONTAINER->A04(FZ)V"
@@ -718,7 +749,10 @@ class SwipeToProfileHookTest {
          * switch 458's shape, A04(FZ)V, handed the position and then the gate's answer, unless
          * [answerHandedFirst] hands the answer in the float's place. [outlinedOnCheck] has the touch
          * check ask a static of the container (A03) for the panel's on flag, as 459's armeabi-v7a and
-         * x86 builds do, the static reading [outlinedFlags] boolean fields.
+         * x86 builds do, the static reading [outlinedFlags] boolean fields. [sharedGate] puts 460's
+         * shared static in the gate's place and has the tab change work the panel switch itself and
+         * load another tab between the Reels one and its question; [secondCallerSwitches] has the
+         * second caller work the switch as well.
          */
         fun panelClasses(
             gates: Int = 1,
@@ -737,14 +771,18 @@ class SwipeToProfileHookTest {
             answerHandedFirst: Boolean = false,
             outlinedOnCheck: Boolean = false,
             outlinedFlags: Int = 1,
+            sharedGate: Boolean = false,
+            secondCallerSwitches: Boolean = false,
         ): List<ClassDef> {
             val public = AccessFlags.PUBLIC.value
             val publicFinal = public or AccessFlags.FINAL.value
             val on = if (floatFirst) "p2" else "p1"
+            fun askGate(owner: String, session: String) =
+                if (sharedGate) "invoke-static { $session }, $SHARED_GATE" else "invoke-virtual { $owner, $session }, $PANEL_GATE"
             val handOver = """
                 const/4 v4, 0x0
                 const/4 v5, 0x0
-                invoke-virtual { v4, v5 }, $PANEL_GATE
+                ${askGate("v4", "v5")}
                 move-result v2
                 invoke-virtual { p0, ${if (floatFirst && !answerHandedFirst) "v3, v2" else "v2, v3"} }, ${if (floatFirst) FLOAT_FIRST_TOGGLE else TOGGLE}
             """
@@ -946,6 +984,7 @@ class SwipeToProfileHookTest {
                         """
                             if-eq p1, p2, :same
                             sget-object v0, $TAB->A08:$TAB
+                            ${if (sharedGate) "sget-object v3, $TAB->A0E:$TAB" else ""}
                         """ + (
                             if (tabQuestion) {
                                 "invoke-virtual { p0, v0 }, $HOST->A0U($TAB)Z\nmove-result v1\nif-eqz v1, :done\n"
@@ -955,11 +994,12 @@ class SwipeToProfileHookTest {
                             ) + """
                             const/4 v2, 0x0
                             const/4 v3, 0x0
-                            invoke-virtual { v2, v3 }, $PANEL_GATE
+                            ${askGate("v2", "v3")}
                             move-result v2
                             iget-object v3, p0, $HOST->A03:$CONTROLLER
                             invoke-static { v3 }, $CONTROLLER->A05($CONTROLLER)$SWIPE_CONTAINER
                             move-result-object v3
+                            ${if (sharedGate) "const/4 v1, 0x0\ninvoke-virtual { v3, v1, v2 }, $FLOAT_FIRST_TOGGLE" else ""}
                             :done
                             return-void
                             :same
@@ -1003,8 +1043,9 @@ class SwipeToProfileHookTest {
                             """
                                 const/4 v0, 0x0
                                 const/4 v1, 0x0
-                                invoke-virtual { v0, v1 }, $PANEL_GATE
+                                ${askGate("v0", "v1")}
                                 move-result v0
+                                ${if (secondCallerSwitches) "invoke-virtual { v1, v1, v0 }, $FLOAT_FIRST_TOGGLE" else ""}
                                 return-void
                             """,
                         )

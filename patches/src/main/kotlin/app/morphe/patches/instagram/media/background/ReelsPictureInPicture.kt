@@ -4,10 +4,10 @@
  */
 package app.morphe.patches.instagram.media.background
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoading
@@ -27,8 +27,8 @@ internal const val REELS_PIP = "$EXTENSION_PACKAGE/media/ReelsPip;->on()Z"
  * session check says yes, and both the menu row and the window's automatic start ask it through
  * ClipsViewerPipUtil.
  */
-// 459 moved it from 458's 0x810a1b000039f3.
-internal const val PIP_ALLOWED_FLAG = 0x810a0600003989L
+// 460 moved it from 459's 0x810a0600003989.
+internal const val PIP_ALLOWED_FLAG = 0x8109e600003917L
 
 /**
  * The server flag the check of Instagram's own switch for it reads (0ATr.A08 on 456's 386214574;
@@ -36,8 +36,8 @@ internal const val PIP_ALLOWED_FLAG = 0x810a0600003989L
  * starts off and that only a menu row behind this flag turns on. A reel's picture in picture window
  * opens on its own as you leave only when this check says yes.
  */
-// 459 moved it from 458's 0x810a1b000639f9.
-internal const val PIP_SWITCH_FLAG = 0x810a060006398fL
+// 460 moved it from 459's 0x810a060006398f.
+internal const val PIP_SWITCH_FLAG = 0x8109e60006391dL
 
 private const val USER_SESSION = "Lcom/instagram/common/session/UserSession;"
 
@@ -45,10 +45,10 @@ private const val USER_SESSION = "Lcom/instagram/common/session/UserSession;"
 internal class ReelsPipChecks(val allowed: Method, val switchedOn: Method)
 
 /** Finds both checks before anything changes, each the one method of its shape reading its flag. */
-internal fun BytecodePatchContext.findReelsPipChecks(patch: String): ReelsPipChecks =
+internal fun findReelsPipChecks(patch: String): ReelsPipChecks =
     ReelsPipChecks(pipCheck(patch, PIP_ALLOWED_FLAG), pipCheck(patch, PIP_SWITCH_FLAG))
 
-private fun BytecodePatchContext.pipCheck(patch: String, flag: Long): Method {
+private fun pipCheck(patch: String, flag: Long): Method {
     val checks = classesLoading(flag).flatMap { it.methods }.filter { method ->
         AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "Z" &&
             method.parameterTypes.map(Any::toString) == listOf(USER_SESSION, "Z") && method.readsFlag(flag)
@@ -68,14 +68,14 @@ private fun Method.readsFlag(flag: Long): Boolean =
  * The window still needs Instagram's own device check to pass (Android 15 or newer, with picture in
  * picture allowed for Instagram) and a reel it can show in one.
  */
-internal fun BytecodePatchContext.allowReelsPip(patch: String, checks: ReelsPipChecks) {
+internal fun allowReelsPip(patch: String, checks: ReelsPipChecks) {
     for (check in listOf(checks.allowed, checks.switchedOn)) {
         val method = mutableClassDefBy(check.definingClass).methods.single {
             it.name == check.name && it.returnType == check.returnType &&
                 it.parameterTypes.map(Any::toString) == check.parameterTypes.map(Any::toString)
         }
         method.requireLocals(patch, 1)
-        method.addInstructionsWithLabels(
+        method.addInstructions(
             0,
             """
                 invoke-static { }, $REELS_PIP

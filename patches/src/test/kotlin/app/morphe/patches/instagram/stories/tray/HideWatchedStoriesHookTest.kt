@@ -72,8 +72,9 @@ class HideWatchedStoriesHookTest {
         val label = bundle.parentFile.name.takeIf { bundle.name == "base.apk" } ?: bundle.name
         val classes = watchedClasses(bundle)
         val context = PatchContexts.of(classes)
-        val found = context.findWatchedTray()
-        fun ofPush(method: Method) = method.name == found.push && method.parameterTypes.map(Any::toString) == listOf(found.controller, LIST)
+        val found = findWatchedTray()
+        assertEquals("$label: the push takes the controller and its list first", listOf(found.controller, LIST), found.pushParameters.take(2))
+        fun ofPush(method: Method) = method.name == found.push && method.parameterTypes.map(Any::toString) == found.pushParameters
         fun ofReload(method: Method) = method.name == found.viewerMethod && method.parameterTypes.map(Any::toString) == found.viewerParameters
         val pushBefore = classes.single { it.type == found.controller }.methods.single(::ofPush)
         val reloadBefore = classes.single { it.type == STORY_VIEWER }.methods.single(::ofReload)
@@ -84,15 +85,15 @@ class HideWatchedStoriesHookTest {
             assertEquals("$label: its list", read.list, (reloadBefore.code()[read.at - 1] as OneRegisterInstruction).registerA)
         }
 
-        context.hideWatchedStories(found)
+        PatchContexts.on(context) { hideWatchedStories(found) }
 
-        val pushRegisters = pushBefore.implementation!!.registerCount
+        val firstParameter = pushBefore.implementation!!.registerCount - found.pushParameters.size
         val pushAfter = context.mutableClassDefBy(found.controller).methods.single(::ofPush).code()
         val first = pushAfter[0] as RegisterRangeInstruction
         assertEquals("$label: the push asks the extension first", WATCHED_HIDE, pushAfter[0].referenceText())
-        assertEquals("$label: with the controller and its list", listOf(pushRegisters - 2, 2), listOf(first.startRegister, first.registerCount))
+        assertEquals("$label: with the controller and its list", listOf(firstParameter, 2), listOf(first.startRegister, first.registerCount))
         assertEquals("$label: and takes the answer as its list", Opcode.MOVE_RESULT_OBJECT, pushAfter[1].opcode)
-        assertEquals("$label: in the list's register", pushRegisters - 1, (pushAfter[1] as OneRegisterInstruction).registerA)
+        assertEquals("$label: in the list's register", firstParameter + 1, (pushAfter[1] as OneRegisterInstruction).registerA)
         assertEquals("$label: the rest of the push", shape(pushBefore.code()), shape(pushAfter).drop(2))
 
         val reloadAfter = context.mutableClassDefBy(STORY_VIEWER).methods.single(::ofReload).code()
@@ -133,7 +134,7 @@ class HideWatchedStoriesHookTest {
     @Test
     fun aMovedControllerLeavesTheSwitchOut() {
         val classes = firstBuild()
-        val found = PatchContexts.of(classes).findWatchedTray()
+        val found = PatchContexts.of(classes).let { _ -> findWatchedTray() }
         val noTrace = classes.map { classDef ->
             if (classDef.type != found.controller) classDef else classDef.without { method ->
                 method.code().any { (((it as? ReferenceInstruction)?.reference) as? StringReference)?.string == WATCHED_TRAY_REFRESH }
@@ -147,7 +148,7 @@ class HideWatchedStoriesHookTest {
     @Test
     fun aViewerWithoutItsReloadLeavesTheSwitchOut() {
         val classes = firstBuild()
-        val found = PatchContexts.of(classes).findWatchedTray()
+        val found = PatchContexts.of(classes).let { _ -> findWatchedTray() }
         refused(classes.map { classDef -> if (classDef.type != STORY_VIEWER) classDef else classDef.without { it.name == found.viewerMethod } })
     }
 
@@ -155,7 +156,7 @@ class HideWatchedStoriesHookTest {
     @Test
     fun aReelWithoutItsBroadcastLeavesTheSwitchOut() {
         val classes = firstBuild()
-        val found = PatchContexts.of(classes).findWatchedTray()
+        val found = PatchContexts.of(classes).let { _ -> findWatchedTray() }
         refused(classes.map { classDef ->
             if (classDef.type != found.tray.reelClass) classDef else ImmutableClassDef(
                 classDef.type, classDef.accessFlags, classDef.superclass, classDef.interfaces, classDef.sourceFile,
@@ -167,8 +168,8 @@ class HideWatchedStoriesHookTest {
 
     private fun refused(classes: List<ClassDef>) {
         val context = PatchContexts.of(classes)
-        assertThrows(PatchException::class.java) { context.findWatchedTray() }
-        assertNull(context.findWatchedTrayOrWarn())
+        assertThrows(PatchException::class.java) { findWatchedTray() }
+        assertNull(findWatchedTrayOrWarn())
         assertEquals("a refusal hooks nothing", 0, context.calls(WATCHED_HIDE))
     }
 

@@ -39,7 +39,7 @@ import app.hushgram.extension.shared.Utils;
  * newer upstream release is available so the fork can be synced.
  */
 public final class UpstreamUpdateNotifier {
-    static final String BASE_UPSTREAM_VERSION = "0.0.26";
+    static final String BASE_UPSTREAM_VERSION = "0.0.27";
     static final String UPSTREAM_RELEASES_API =
             "https://api.github.com/repos/SysAdminDoc/HushGram/releases/latest";
     static final String FORK_URL = "https://github.com/Fierro-z/HushGram";

@@ -53,7 +53,7 @@ internal object Fixtures {
      * The base APKs of the other builds of each declared Instagram version, sorted by build. Each
      * is in a folder named `instagram-<version>-<version code>` in the fixture folder, and the
      * declared build's own folder is left out. Instagram ships one version as several builds
-     * (459.0.0.47.68 as arm64-v8a 386513489, armeabi-v7a 386513438 and x86 386513440), each
+     * (460.0.0.45.74 as arm64-v8a 386614099, armeabi-v7a 386614098 and x86 386614100), each
      * compiled on its own, and the patches find what they change by its shape, so these are
      * read too (#77, #95). Empty while [OTHER_BUILDS] is zero.
      */
@@ -76,6 +76,19 @@ internal object Fixtures {
         val directory = folder()
         return buildFolders(directory).filter { it.second }.map { File(it.first, "base.apk") }.firstOrNull { it.isFile }
             ?: throw AssertionError("$VARIABLE names $directory, which holds no instagram-<version>-<version code> folder with the declared build's base.apk.")
+    }
+
+    /**
+     * The base APK of every build of each declared version, the declared arm64 build's first, for a
+     * test that patches each build whole. A folder holding fewer than [BUILDS] of them fails it.
+     */
+    fun baseApks(): List<File> {
+        val directory = folder()
+        val found = buildFolders(directory).sortedByDescending { it.second }.map { File(it.first, "base.apk") }.filter { it.isFile }
+        if (found.size != BUILDS) {
+            fail("$VARIABLE names $directory, which holds ${found.size} instagram-<version>-<version code> folders with a base.apk, not $BUILDS.")
+        }
+        return found
     }
 
     /**

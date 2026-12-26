@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.download.profile
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
@@ -56,12 +56,12 @@ class ProfilePictureHoldHookTest {
 
     @Test
     fun aBuildWithoutTheHeaderBindLeavesTheRestOfThePatchIn() {
-        assertNull(PatchContexts.of(listOf(ExtensionDex.classDef(PICTURE_HOLD))).findProfilePictureHold())
+        assertNull(PatchContexts.of(listOf(ExtensionDex.classDef(PICTURE_HOLD))).let { _ -> findProfilePictureHold() })
     }
 
     @Test
     fun anExtensionWithoutTheHookFailsThePatch() {
-        val missing = assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).findProfilePictureHold() }
+        val missing = assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).let { _ -> findProfilePictureHold() } }
         assertTrue(missing.message, missing.message!!.contains("the extension has no $PICTURE_HOLD"))
     }
 
@@ -70,7 +70,7 @@ class ProfilePictureHoldHookTest {
     fun aBuildWithoutTheComposeBinderKeepsTheLegacyHeaders() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val context = PatchContexts.of(anchorClasses(bundle) + ExtensionDex.classDef(PICTURE_HOLD))
-        val found = context.findProfilePictureHold()!!
+        val found = findProfilePictureHold()!!
         assertEquals("only the header bind", 1, found.size)
         assertEquals("the header bind, which takes a context first", "Landroid/content/Context;", found.single().parameters.first())
     }
@@ -103,12 +103,12 @@ class ProfilePictureHoldHookTest {
 
     @Test
     fun aBuildWithoutTheCoinFlipPictureLeavesTheRestOfThePatchIn() {
-        assertNull(PatchContexts.of(listOf(ExtensionDex.classDef(PICTURE_HOLD))).findCoinFlipHold())
+        assertNull(PatchContexts.of(listOf(ExtensionDex.classDef(PICTURE_HOLD))).let { _ -> findCoinFlipHold() })
     }
 
     @Test
     fun anExtensionWithoutTheFlipHookFailsThePatch() {
-        val missing = assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).findCoinFlipHold() }
+        val missing = assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).let { _ -> findCoinFlipHold() } }
         assertTrue(missing.message, missing.message!!.contains("the extension has no"))
     }
 
@@ -176,7 +176,7 @@ class ProfilePictureHoldHookTest {
             listOf(ImmutableMethodParameter(MOTION_EVENT, null, null)), "V",
             AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, null, null,
             ImmutableMethodImplementation(4, emptyList(), null, null)))
-        method.addInstructionsWithLabels(0, """
+        method.addInstructions(0, """
             iget-object v$controller, v2, $LISTENER->A00:$CONTROLLER
             ${if (jump) "goto :read" else "nop"}
             :read
@@ -222,7 +222,7 @@ class ProfilePictureHoldHookTest {
         val interfaces = FixtureDex.classes(bundle, createdClasses.flatMap { it.interfaces }.toSet()).values
         val context = PatchContexts.of((creators + createdClasses + interfaces).distinctBy { it.type } + ExtensionDex.classDef(PICTURE_HOLD))
 
-        val found = context.findCoinFlipHold() ?: throw AssertionError("$label: the patch found no coin-flip long press")
+        val found = findCoinFlipHold() ?: throw AssertionError("$label: the patch found no coin-flip long press")
         val where = "$label: ${found.owner}->onLongPress"
         assertEquals("$where: the listener", stock.definingClass, found.owner)
         assertEquals("$where: the card's read, right before its call", stockCall - 1, found.read)
@@ -234,7 +234,7 @@ class ProfilePictureHoldHookTest {
 
         val method = context.mutableClassDefBy(found.owner).methods.single { it.name == "onLongPress" && it.parameterTypes.map(Any::toString) == listOf(MOTION_EVENT) }
         val path = NeutralNativePath(method)
-        context.applyCoinFlipHold(found)
+        applyCoinFlipHold(found)
 
         val code = method.code()
         val at = found.read
@@ -273,7 +273,7 @@ class ProfilePictureHoldHookTest {
             .filter { it.parameterTypes.firstOrNull()?.toString() == FRAGMENT_TYPE }.map { it.definingClass }.toSet()
         val context = PatchContexts.of((anchors + FixtureDex.classes(bundle, called).values).distinctBy { it.type } + ExtensionDex.classDef(PICTURE_HOLD))
 
-        val found = context.findProfilePictureHold() ?: throw AssertionError("$label: the patch found no picture listener")
+        val found = findProfilePictureHold() ?: throw AssertionError("$label: the patch found no picture listener")
         assertEquals("$label: the header bind and the Compose binder", 2, found.size)
         val (legacy, compose) = found
         assertEquals("$label: the header bind first", "${bind.definingClass}->${bind.name}", "${legacy.owner}->${legacy.name}")
@@ -300,7 +300,7 @@ class ProfilePictureHoldHookTest {
             val registers = site.sites.map { stock[it].arguments() }
             val path = NeutralNativePath(before)
 
-            context.applyProfilePictureHold(listOf(site))
+            applyProfilePictureHold(listOf(site))
 
             val method = context.method(site)
             val code = method.code()
@@ -341,11 +341,11 @@ class ProfilePictureHoldHookTest {
         const val FRAGMENT_TYPE = "Landroidx/fragment/app/Fragment;"
         // As the contract rules write them.
         const val LEGACY_SHAPE = "(Landroid/content/Context;Landroid/view/View;LX/*;Lcom/instagram/common/session/UserSession;" +
-            "LX/*;LX/*;LX/*;LX/*;LX/*;LX/*;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Object;Ljava/lang/Object;Ljava/util/List;IZ)V"
+            "LX/*;LX/*;LX/*;LX/*;LX/*;LX/*;Ljava/lang/Integer;Ljava/lang/Object;Ljava/lang/Object;Ljava/util/List;IZ)V"
         const val COMPOSE_SHAPE = "(Landroidx/fragment/app/Fragment;LX/*;LX/*;LX/*;LX/*;)V"
         // 459 moved the first from 458's 0x81093e0006355a. 459's binder no longer reads 458's second
         // (0x810ef4000a5413), so the rule takes the other flag it reads instead.
-        val COMPOSE_NUMBERS = listOf(0x81092b000634f1L, 0x8112ac016969eeL)
+        val COMPOSE_NUMBERS = listOf(0x81090d00063483L, 0x81126d01696991L)
         const val LISTENER = "Lfixture/Listener;"
         const val CONTROLLER = "Lfixture/Controller;"
         const val FUNCTION0_TYPE = "Lkotlin/jvm/functions/Function0;"

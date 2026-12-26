@@ -5,8 +5,9 @@
 package app.morphe.patches.instagram.misc.theme
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.misc.extension.classesLoading
 import app.morphe.patches.instagram.misc.extension.jumpTargets
@@ -28,11 +29,11 @@ private const val VIEW = "Landroid/view/View;"
 private const val DRAWABLE = "Landroid/graphics/drawable/Drawable;"
 
 /**
- * The tab layout Saved's filters along the top are inflated from (`fixed_tabbar_button`), 459's id, the
- * same in all three of its builds (aapt2; 0x7f0e05f9 on 458, 0x7f0e0612 on 457; read it again each update).
+ * The tab layout Saved's filters along the top are inflated from (`fixed_tabbar_button`), 460's id, the
+ * same in all three of its builds (aapt2; 0x7f0e05f3 on 459, 0x7f0e05f9 on 458, 0x7f0e0612 on 457; read it again each update).
  * The class making Saved's tabs loads it.
  */
-internal const val SAVED_TAB_BUTTON = 0x7f0e05f3
+internal const val SAVED_TAB_BUTTON = 0x7f0e05f2
 
 /** Hands the extension a filter's background, the tab it's for and its id, and gives the tab what comes back (#187). */
 internal const val SAVED_FILTER = "$ACCENT_THEME->savedFilter($DRAWABLE${VIEW}I)$DRAWABLE"
@@ -50,10 +51,10 @@ internal class FilterBackground(val method: MutableMethod, val at: Int, val draw
  * (Drawable, View, int)V call (Instagram's setBackground with a marker, `LX/01cE;->A03` in
  * `LX/0LXK;->A01` on 386314341) with no call and nothing writing the drawable or the tab in between.
  * A place something jumps onto, or one needing a register past v15, is left out. Answers none, with
- * a warning, when there's no such place, so the filters keep Instagram's colors. Refuses when the
+ * a note, when there's no such place, so the filters keep Instagram's colors. Refuses when the
  * extension lacks [SAVED_FILTER].
  */
-internal fun BytecodePatchContext.findSavedFilterBackgrounds(): List<FilterBackground> {
+internal fun findSavedFilterBackgrounds(): List<FilterBackground> {
     val sites = mutableListOf<Pair<String, Pair<Method, IntArray>>>()
     for (classDef in classesLoading(SAVED_TAB_BUTTON.toLong()).distinctBy { it.type }) {
         for (method in classDef.methods) {
@@ -79,7 +80,7 @@ internal fun BytecodePatchContext.findSavedFilterBackgrounds(): List<FilterBackg
         }
     }
     if (sites.isEmpty()) {
-        patchLog.warning("$PATCH: nothing gives Saved's tabs their background, so Saved's filters keep Instagram's colors")
+        patchLog.info("$PATCH: nothing gives Saved's tabs their background, so Saved's filters keep Instagram's colors")
         return emptyList()
     }
     val present = classDefByOrNull(ACCENT_THEME)?.methods?.any {
@@ -104,7 +105,7 @@ internal fun BytecodePatchContext.findSavedFilterBackgrounds(): List<FilterBackg
  * kept Instagram's gray border: their background reads Instagram's stroke and secondary button
  * colors, which other borders and buttons share.
  */
-internal fun BytecodePatchContext.tintSavedFilters() {
+internal fun tintSavedFilters() {
     for (site in findSavedFilterBackgrounds().sortedByDescending { it.at }) {
         site.method.addInstructions(
             site.at,

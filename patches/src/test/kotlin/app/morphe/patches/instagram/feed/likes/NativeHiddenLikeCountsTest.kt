@@ -44,7 +44,7 @@ class NativeHiddenLikeCountsTest {
             val name = bundle.absolutePath
             val classes = nativeClasses(bundle)
             val context = PatchContexts.of(classes.values + ExtensionDex.classDef(HIDDEN_LIKE_COUNTS))
-            val anchors = context.findHiddenLikeCounts()
+            val anchors = findHiddenLikeCounts()
 
             assertTrue("$name: the decider takes the session, then the poster's id and the flag (452 adds a surface before them)", isDecide(anchors.decider.parameterTypes.map(Any::toString)))
             assertEquals(name, "Z", anchors.decider.returnType)
@@ -91,7 +91,7 @@ class NativeHiddenLikeCountsTest {
             if (build != null) {
                 // Every method loading the flag's key and asking the decider somewhere after it is a row,
                 // however far after the read it asks (74 instructions in 458's 03Ok.A01) and however it reads.
-                val asking = classes.values.filter { it.type != context.POST_MODEL }.flatMap { it.methods }.filter { method ->
+                val asking = classes.values.filter { it.type != POST_MODEL }.flatMap { it.methods }.filter { method ->
                     val body = method.code()
                     val load = body.indexOfFirst { it.opcode in CONSTS && (it as NarrowLiteralInstruction).narrowLiteral == LIKES_HIDDEN_KEY }
                     load >= 0 && body.drop(load + 1).any { (it as? ReferenceInstruction)?.reference?.toString() == anchors.decider.toString() }
@@ -105,7 +105,7 @@ class NativeHiddenLikeCountsTest {
             val counter = anchors.counter.code()
             val originalRows = anchors.rows.associate { it.method.toString() to it.method.code() }
             val before = classes.values.associate { it.type to snapshot(it.methods.filter { method -> method.toString() !in hooked }) }
-            context.applyHiddenLikeCounts(anchors)
+            applyHiddenLikeCounts(anchors)
 
             assertDecisionHook(context.mutableClassDefBy(anchors.decider.definingClass).methods.single { it.toString() == anchors.decider.toString() }, decider, anchors.flag)
             assertCountHook(context.mutableClassDefBy(anchors.counter.definingClass).methods.single { it.toString() == anchors.counter.toString() },
@@ -133,7 +133,7 @@ class NativeHiddenLikeCountsTest {
                 }
             }
             // 458 keeps the two fields in a holder object, so the patch adds a getter for each to the post model.
-            val written = context.mutableClassDefBy(context.POST_MODEL).methods.filter { it.name.startsWith(HELD_GETTER_PREFIX) }
+            val written = context.mutableClassDefBy(POST_MODEL).methods.filter { it.name.startsWith(HELD_GETTER_PREFIX) }
             assertTrue("$name: only the two fields' getters are written, ${written.map { it.name }}",
                 written.map { it.name }.toSet() - setOf(HELD_GETTER_PREFIX + LIKES_HIDDEN_FIELD, HELD_GETTER_PREFIX + LIKE_COUNT_FIELD) ==
                     emptySet<String>())
@@ -148,10 +148,10 @@ class NativeHiddenLikeCountsTest {
 
     @Test fun dexBackedInstructionReReadsFindTheSameAnchors() {
         for (bundle in bundles().take(1)) {
-            val copied = PatchContexts.of(nativeClasses(bundle).values + ExtensionDex.classDef(HIDDEN_LIKE_COUNTS)).findHiddenLikeCounts()
+            val copied = PatchContexts.of(nativeClasses(bundle).values + ExtensionDex.classDef(HIDDEN_LIKE_COUNTS)).let { _ -> findHiddenLikeCounts() }
             val context = PatchContexts.of(FixtureDex.classesAsRead(bundle, nativeClasses(bundle).keys).values +
                 ExtensionDex.classDef(HIDDEN_LIKE_COUNTS))
-            val anchors = context.findHiddenLikeCounts()
+            val anchors = findHiddenLikeCounts()
             assertEquals(copied.decider.toString(), anchors.decider.toString())
             assertEquals(copied.counter.toString(), anchors.counter.toString())
             assertEquals(listOf(copied.poster, copied.flag, copied.countAt, copied.tree, copied.count),
@@ -161,7 +161,7 @@ class NativeHiddenLikeCountsTest {
             val decider = anchors.decider.code()
             val counter = anchors.counter.code()
             assertEquals(copied.rows.map { it.method.toString() to it.at }, anchors.rows.map { it.method.toString() to it.at })
-            context.applyHiddenLikeCounts(anchors)
+            applyHiddenLikeCounts(anchors)
             assertDecisionHook(context.mutableClassDefBy(anchors.decider.definingClass).methods.single { it.toString() == anchors.decider.toString() }, decider, anchors.flag)
             assertCountHook(context.mutableClassDefBy(anchors.counter.definingClass).methods.single { it.toString() == anchors.counter.toString() },
                 counter, anchors.countAt, anchors.tree, anchors.count)
@@ -169,25 +169,24 @@ class NativeHiddenLikeCountsTest {
     }
 
     private companion object {
-        val BUILDS = listOf(386513489)
+        val BUILDS = listOf(386614099)
 
         /**
          * How many methods load the flag's key and ask the decider after it, by build, counted in the
-         * build's own dex: on 386513489, 006E.A00, 00dB.A02, 01U4.A02, 01fE.A0N, 06tL.A09, 06tL.A0A,
-         * 06uC.A00, 06uC.A02, 0Ao7.A02 (the like count model, keeping the flag over its tree) and
-         * 0Ozj.A00, less [OWN_READS].
+         * build's own dex: on 386614099, 0087.A00, 00gK.A02, 01Vx.HVn (the like buttons row), 01hM.A0J,
+         * 036k.A02, 06pS.A09, 06qG.A00, 06qG.A02, 095q.A01 and 0OAP.A00, less [OWN_READS].
          */
-        val BUILD_ROWS = mapOf(386513489 to 10)
+        val BUILD_ROWS = mapOf(386614099 to 10)
 
         /**
          * Methods that load the flag's key and ask the decider after it, but whose read isn't what the
-         * decider is asked about. 386513489's long video header (0dlG.A01) reads the flag through
-         * 00N3.A1G only to drop its view count itself, and asks the decider some 500 instructions on
-         * about the flag 0inE.A00 read into 0i6l, out of reach of its own read
+         * decider is asked about. 386614099's long video header (0eO7.A00) reads the flag through
+         * 0103.A1G only to drop its view count itself, and asks the decider much later about the flag
+         * kept in 0jCt.A03, out of reach of its own read
          * (ShowHiddenLikeCountsHookTest.aDeciderCallOutOfReachIsNoRow).
          */
         val OWN_READS = setOf(
-            "LX/0dlG;->A01(LX/0jtw;LX/0dlG;LX/0oxq;LX/0kvJ;LX/0jk7;)LX/0iFY;",
+            "LX/0eO7;->A00(LX/0YOx;LX/0eO7;LX/0qdb;LX/0mAt;LX/0mTp;)LX/0jGy;",
         )
 
         /** What an outlined flag read takes after the tree: 457's (Object, int) or 458's (int, boolean). */

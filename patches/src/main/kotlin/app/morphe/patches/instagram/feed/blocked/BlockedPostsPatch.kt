@@ -5,11 +5,12 @@
 package app.morphe.patches.instagram.feed.blocked
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import app.morphe.patcher.util.smali.ExternalLabel
@@ -79,7 +80,8 @@ private const val STRING_EQUALS = "Ljava/lang/String;->equals(Ljava/lang/Object;
  * How Home's removal reads each post's owner's id: off the owner's model ([owner], the class declaring
  * [field]), the field holding its fields, asked through [read] for the one numbered [key]. 459 first
  * turns those fields into the type holding the id, through [reinterpret] with the type's number [via]
- * (both null on 458, which read the id straight off the field).
+ * (both null on 458, which read the id straight off the field). From 460 the removal asks the post for
+ * its owner's fields without making the model, so the model is the blocked account's own, see [treeFieldOf].
  */
 internal data class IdRead(
     val owner: String,
@@ -134,7 +136,7 @@ internal class BlockMessageSite(val message: Method, val gone: String)
  * never touched. When the message can't be found, the patch goes in without it.
  */
 @Suppress("unused")
-val blockedPostsPatch = bytecodePatch(
+val blockedPostsPatch = patch(
     name = "Hide posts when you block someone",
     description = "Takes the posts of someone you block out of Home right away, instead of after you " +
         "refresh it, and can skip the message Instagram shows after a block. Both start off. Turn them on " +
@@ -186,7 +188,7 @@ private fun List<Instruction>.lastWrite(at: Int, register: Int): Instruction? = 
  * Finds Home's list and its removal, the block request's callback, and the extension's hooks, and
  * checks each can be written. Throws, naming what it found, before anything changes.
  */
-internal fun BytecodePatchContext.findBlockedPosts(): BlockedPostsSite {
+internal fun findBlockedPosts(): BlockedPostsSite {
     val extension = classDefByOrNull(BLOCKED_POSTS) ?: refuse("the extension has no $BLOCKED_POSTS")
     listOf(BLOCKED_FEED, BLOCKED_ACCOUNT, BLOCKED_USER_ID, BLOCKED_REMOVE).forEach { wanted ->
         extension.methods.singleOrNull { it.reference() == wanted && it.isStatic() && it.isPublic() }
@@ -214,7 +216,6 @@ internal fun BytecodePatchContext.findBlockedPosts(): BlockedPostsSite {
     val removals = list.methods.filter { !it.isStatic() && it.isPublic() && it.name != "<init>" && it.parameters() == listOf(STRING) && it.returnType == "V" }
     val removal = removals.singleOrNull() ?: refuse("expected one public (String)V method in ${list.type}, found ${removals.size}")
     if (!AccessFlags.PUBLIC.isSet(list.accessFlags)) refuse("${list.type} isn't public, so the extension can't reach it")
-    val id = idReadOf(removal)
 
     // The block request's callback, and the method taking the server's answer.
     val builders = classesLoadingString(BLOCK_PATH).flatMap { it.methods }.filter { loadsString(it, BLOCK_PATH) }
@@ -226,6 +227,7 @@ internal fun BytecodePatchContext.findBlockedPosts(): BlockedPostsSite {
         .toSet()
     val callback = callbacks.singleOrNull() ?: refuse("expected the block request's callers to hand it one callback, found ${callbacks.sorted()}")
     val callbackClass = classDefBy(callback)
+    val id = idReadOf(removal, callbackClass)
     val accounts = callbackClass.fields.filter { field ->
         !AccessFlags.STATIC.isSet(field.accessFlags) && extendsType(field.type, id.owner)
     }
@@ -247,10 +249,12 @@ internal fun BytecodePatchContext.findBlockedPosts(): BlockedPostsSite {
  * whose answer it compares with the id it's handed, on a value read off a field of the owner's model
  * right before, handed a number loaded before that. 459 puts one more call between the two (08Ec's
  * fields through 08tt.Gqh(-0x53e7e717) on 386513489): the same interface's (I) method answering
- * that interface, handed a number of its own, whose answer the id read is made on. Refuses anything
- * else, and a model, field or call the extension can't reach.
+ * that interface, handed a number of its own, whose answer the id read is made on. 460 (02zM.A1S on
+ * 386614099) asks the post for its owner's fields as well, one more (I) call answering that interface,
+ * so there the field is the one holding such fields in the account the block request's [callback] keeps.
+ * Refuses anything else, and a model, field or call the extension can't reach.
  */
-private fun BytecodePatchContext.idReadOf(removal: Method): IdRead {
+private fun idReadOf(removal: Method, callback: ClassDef): IdRead {
     val code = removal.code()
     val compares = code.indices.filter { code[it].methodReference()?.text() == STRING_EQUALS }
     val compare = compares.singleOrNull() ?: refuse("expected ${removal.reference()} to compare strings once, found ${compares.size}")
@@ -286,8 +290,19 @@ private fun BytecodePatchContext.idReadOf(removal: Method): IdRead {
         reinterpret = turn
         fields = code.lastWrite(turnedAt, turned)
     }
-    if (fields?.opcode != Opcode.IGET_OBJECT) refuse("${removal.reference()} doesn't read its id off a field")
-    val field = (fields as ReferenceInstruction).reference as FieldReference
+    val field = when (fields?.opcode) {
+        Opcode.IGET_OBJECT -> (fields as ReferenceInstruction).reference as FieldReference
+        Opcode.MOVE_RESULT_OBJECT -> {
+            val asked = code.getOrNull(code.indexOf(fields) - 1)
+            val answers = asked?.methodReference()?.takeIf {
+                asked.opcode == Opcode.INVOKE_INTERFACE && reinterpret != null && it.definingClass == read.definingClass &&
+                    it.returnType == read.definingClass && it.parameterTypes.map(Any::toString) == listOf("I")
+            }
+            if (answers == null) refuse("${removal.reference()} reads its id off a call's answer that isn't a post's owner")
+            treeFieldOf(callback, read.definingClass)
+        }
+        else -> refuse("${removal.reference()} doesn't read its id off a field")
+    }
     val owner = classDefByOrNull(field.definingClass) ?: refuse("the owner's model ${field.definingClass} is missing")
     val reaches = AccessFlags.PUBLIC.isSet(owner.accessFlags) &&
         owner.fields.any { it.name == field.name && it.type == field.type && AccessFlags.PUBLIC.isSet(it.accessFlags) } &&
@@ -297,11 +312,23 @@ private fun BytecodePatchContext.idReadOf(removal: Method): IdRead {
 }
 
 /**
+ * The field holding a [tree] of server fields in the one account the block request's [callback] keeps: of the
+ * callback's fields' types and the classes they extend, one declares one such field of an instance.
+ */
+private fun treeFieldOf(callback: ClassDef, tree: String): FieldReference {
+    val held = callback.fields.filter { !AccessFlags.STATIC.isSet(it.accessFlags) }.map { it.type }.distinct().flatMap { type ->
+        generateSequence(classDefByOrNull(type)) { model -> model.superclass?.let(::classDefByOrNull) }.flatMap { it.fields }
+            .filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == tree }
+    }
+    return held.singleOrNull() ?: refuse("expected ${callback.type} to keep one account holding a $tree, found ${held.size}")
+}
+
+/**
  * The callbacks [caller] hands the request [builder] makes: the request's one-object call right after
  * the builder's answer names the callbacks' base, and each class [caller] gets from a static call or
  * makes that extends that base is one. 458 makes that call in a helper, see [helperCallbackBase].
  */
-private fun BytecodePatchContext.callbacksOf(caller: Method, builder: String): List<String> {
+private fun callbacksOf(caller: Method, builder: String): List<String> {
     val code = caller.code()
     val bases = code.indices.filter { code[it].methodReference()?.text() == builder }.mapNotNull { at ->
         val request = (code.getOrNull(at + 1) as? OneRegisterInstruction)?.takeIf { code[at + 1].opcode == Opcode.MOVE_RESULT_OBJECT }?.registerA
@@ -322,7 +349,7 @@ private fun BytecodePatchContext.callbacksOf(caller: Method, builder: String): L
  * The callbacks' base the request in [request] is handed its callback as, from [from] on in [code]: the
  * parameter of the first one-object call made on the request, or of the one a helper it's handed to makes.
  */
-private fun BytecodePatchContext.callbackBaseAfter(code: List<Instruction>, from: Int, request: Int): String? {
+private fun callbackBaseAfter(code: List<Instruction>, from: Int, request: Int): String? {
     for (at in from until code.size) {
         val call = code[at]
         val called = call.methodReference() ?: continue
@@ -343,7 +370,7 @@ private fun BytecodePatchContext.callbackBaseAfter(code: List<Instruction>, from
  * handed as argument [requestAt]: the parameter of the one-object call it makes on that request with the
  * other argument, before either register changes. Null for anything else.
  */
-internal fun BytecodePatchContext.helperCallbackBase(called: MethodReference, requestAt: Int): String? {
+internal fun helperCallbackBase(called: MethodReference, requestAt: Int): String? {
     val types = called.parameterTypes.map(Any::toString)
     if (called.returnType != "V" || types.size != 2 || requestAt !in 0..1 || types.any { !it.startsWith("L") }) return null
     val helper = classDefByOrNull(called.definingClass)?.methods?.singleOrNull { it.reference() == called.text() && it.isStatic() }
@@ -359,7 +386,7 @@ internal fun BytecodePatchContext.helperCallbackBase(called: MethodReference, re
 }
 
 /** [type] is [ancestor] or extends it. */
-private fun BytecodePatchContext.extendsType(type: String, ancestor: String): Boolean {
+private fun extendsType(type: String, ancestor: String): Boolean {
     var at: String? = type
     while (at != null) {
         if (at == ancestor) return true
@@ -373,7 +400,7 @@ private fun BytecodePatchContext.extendsType(type: String, ancestor: String): Bo
  * after its superclass's constructor, the callback's answer tells it about the blocked account first
  * thing, and the bridges read an account's id and call the removal.
  */
-internal fun BytecodePatchContext.applyBlockedPosts(site: BlockedPostsSite) {
+internal fun applyBlockedPosts(site: BlockedPostsSite) {
     val made = editable(site.made)
     val told = if (site.listRegister <= 15) "invoke-static { v${site.listRegister} }, $BLOCKED_FEED"
     else "invoke-static/range { v${site.listRegister} .. v${site.listRegister} }, $BLOCKED_FEED"
@@ -417,7 +444,7 @@ internal fun BytecodePatchContext.applyBlockedPosts(site: BlockedPostsSite) {
  * keeps, whose one call on the listener's interface is the call made as the message goes away. The
  * number is the message's kind, and the method compares it with [UNBLOCK_KIND] for the unblock's text.
  */
-internal fun BytecodePatchContext.findBlockMessage(): BlockMessageSite {
+internal fun findBlockMessage(): BlockMessageSite {
     val builders = classesLoadingString(BLOCK_PATH).flatMap { it.methods }.filter { loadsString(it, BLOCK_PATH) }
     val builder = builders.singleOrNull() ?: refuse("expected one method loading \"$BLOCK_PATH\", found ${builders.size}")
     val callers = methodsCalling(builder.definingClass, builder.name)
@@ -483,11 +510,11 @@ internal fun BytecodePatchContext.findBlockMessage(): BlockMessageSite {
     return BlockMessageSite(message, gone)
 }
 
-/** [findBlockMessage], or null with a warning, so the patch goes in without Skip the message after you block someone. */
-internal fun BytecodePatchContext.findBlockMessageOrWarn(): BlockMessageSite? = try {
+/** [findBlockMessage], or null with a note, so the patch goes in without Skip the message after you block someone. */
+internal fun findBlockMessageOrWarn(): BlockMessageSite? = try {
     findBlockMessage()
 } catch (moved: PatchException) {
-    patchLog.warning("${moved.message}. $BLOCKED_PATCH goes in without Skip the message after you block someone.")
+    patchLog.info("${moved.message}. $BLOCKED_PATCH goes in without Skip the message after you block someone.")
     null
 }
 
@@ -496,10 +523,10 @@ internal fun BytecodePatchContext.findBlockMessageOrWarn(): BlockMessageSite? = 
  * hears the message went, and the method returns before anything is built. Otherwise the message's own
  * first instruction runs as before.
  */
-internal fun BytecodePatchContext.applyBlockMessage(site: BlockMessageSite) {
+internal fun applyBlockMessage(site: BlockMessageSite) {
     val message = editable(site.message)
     val answer = message.freeLocalsAt(BLOCKED_PATCH, 0, 1, highest = 255).single()
-    message.addInstructionsWithLabels(
+    message.addInstructions(
         0,
         """
             invoke-static/range { p3 .. p3 }, $BLOCK_MESSAGE_SKIPS
@@ -518,13 +545,13 @@ internal fun BytecodePatchContext.applyBlockMessage(site: BlockMessageSite) {
 private fun parameterRegisters(method: Method): Int =
     1 + method.parameters().sumOf { if (it == "J" || it == "D") 2 else 1 }
 
-private fun BytecodePatchContext.editable(method: Method): MutableMethod =
+private fun editable(method: Method): MutableMethod =
     mutableClassDefBy(method.definingClass).methods.single { it.reference() == method.reference() }
 
-private fun BytecodePatchContext.stub(signature: String): MutableMethod =
+private fun stub(signature: String): MutableMethod =
     mutableClassDefBy(BLOCKED_POSTS).methods.single { it.reference() == signature }
 
-private fun BytecodePatchContext.rewrite(method: MutableMethod, registers: Int, body: String) {
+private fun rewrite(method: MutableMethod, registers: Int, body: String) {
     val replacement = ImmutableMethod(method.definingClass, method.name, method.parameters, method.returnType,
         method.accessFlags, method.annotations, method.hiddenApiRestrictions,
         ImmutableMethodImplementation(registers, emptyList(), null, null)).toMutable().apply {

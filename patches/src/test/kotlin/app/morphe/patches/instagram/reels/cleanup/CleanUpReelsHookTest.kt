@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.reels.cleanup
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -63,7 +63,7 @@ class CleanUpReelsHookTest {
             HIDE_FOLLOW_BUTTON, HIDE_CHIPS, HIDE_SOCIAL_FOOTER, HIDE_SOCIAL_CONTEXT, HIDE_COMMENT_BAR, HIDE_EVERY_COMMENT_BAR,
             HIDE_SAVE_BUTTON, HIDE_SAVE_COUNT, HIDE_DIRECT_REPLY_BAR, KEEP_COMMENT_BAR_SPACE,
             HIDE_LIKE_BUTTON, HIDE_LIKE_COUNT, HIDE_COMMENT_BUTTON, HIDE_COMMENT_COUNT, HIDE_PAUSE_ICON, HIDE_PAUSE_SOUND_BUTTON,
-            HIDE_REPOST_COUNT, SHARE_COUNT, HIDE_MORE_BUTTON,
+            HIDE_REPOST_COUNT, SHARE_COUNT, HIDE_MORE_BUTTON, HIDE_ATTRIBUTION,
         )) {
             val declared = ExtensionDex.classDef(hook.substringBefore("->")).methods
                 .filter { AccessFlags.PUBLIC.isSet(it.accessFlags) && AccessFlags.STATIC.isSet(it.accessFlags) }
@@ -77,7 +77,7 @@ class CleanUpReelsHookTest {
     fun eachPartAsksItsHookFirst() {
         val context = PatchContexts.of(classes())
 
-        context.hideReelParts()
+        hideReelParts()
 
         REEL_PARTS.forEach { part ->
             val method = context.mutableClassDefBy(owner(part.marker)).methods.single()
@@ -138,7 +138,7 @@ class CleanUpReelsHookTest {
     fun aHideTheControllerDeclaresIsCalledThroughTheClassItExtends() {
         val context = PatchContexts.of(classes(replyBar = "hide in the controller"))
 
-        context.hideReelParts()
+        hideReelParts()
 
         val show = context.mutableClassDefBy(REPLY_BASE).methods.single { it.name == "A0u" }
         val created = context.mutableClassDefBy(REPLY).methods.single { it.name == "onViewCreated" }
@@ -153,7 +153,7 @@ class CleanUpReelsHookTest {
     fun aShowReadingTheFlagOverTheControllerKeepsTheController() {
         val context = PatchContexts.of(classes(replyBar = "kept over the controller"))
 
-        context.hideReelParts()
+        hideReelParts()
 
         val show = context.mutableClassDefBy(REPLY_BASE).methods.single { it.name == "A0u" }
         val created = context.mutableClassDefBy(REPLY).methods.single { it.name == "onViewCreated" }
@@ -179,7 +179,7 @@ class CleanUpReelsHookTest {
         )) {
             val context = PatchContexts.of(classes(replyBar = case))
 
-            context.hideReelParts()
+            hideReelParts()
 
             val show = context.mutableClassDefBy(REPLY_BASE).methods.single { it.name == "A0u" }
             val created = context.mutableClassDefBy(REPLY).methods.single { it.name == "onViewCreated" }
@@ -201,7 +201,7 @@ class CleanUpReelsHookTest {
             "no source", "two flags", "over the controller", "jumped", "read twice", "no hide", "hide on another register",
             "show elsewhere", "no chat source", "hide overridden",
         )) {
-            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes(replyBar = case)).hideReelParts() }
+            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes(replyBar = case)).let { _ -> hideReelParts() } }
             assertTrue("$case: ${failure.message}", failure.message!!.contains("direct reply bar"))
         }
     }
@@ -220,7 +220,7 @@ class CleanUpReelsHookTest {
             "unVanish's hide reading what's written after the trace" to classes(unVanish = "rewritten"),
             "a hide with one local" to classes(barHide = "one local"),
         )) {
-            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).hideReelParts() }
+            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).let { _ -> hideReelParts() } }
             assertTrue("$case: ${failure.message}", failure.message!!.contains("comment bar"))
         }
     }
@@ -232,41 +232,41 @@ class CleanUpReelsHookTest {
     @Test
     fun onlyAWriteOnTheWayToTheHideFailsThePatch() {
         val context = PatchContexts.of(classes(unVanish = "shown rewrites"))
-        context.hideReelParts()
+        hideReelParts()
         assertUnVanishGuarded("shown rewrites", context.mutableClassDefBy(UNVANISH).methods.single(), 5, 2,
             "$BAR->source:$CLIPS_VIEWER_SOURCE", "$BAR->A0r()V", 0)
 
-        val failure = assertThrows(PatchException::class.java) { PatchContexts.of(classes(unVanish = "rewritten")).hideReelParts() }
+        val failure = assertThrows(PatchException::class.java) { PatchContexts.of(classes(unVanish = "rewritten")).let { _ -> hideReelParts() } }
         assertTrue(failure.message!!, failure.message!!.contains("writes v1 between its trace and the hide"))
     }
 
     @Test
     fun aBubblesUseCaseWithoutItsOwnNoneStateFailsThePatch() {
         val context = PatchContexts.of(classes(noneOfItsOwn = false))
-        val failure = assertThrows(PatchException::class.java) { context.hideReelParts() }
+        val failure = assertThrows(PatchException::class.java) { hideReelParts() }
         assertTrue(failure.message!!, failure.message!!.contains(FLOATING_BUBBLES))
     }
 
     /**
      * 459 dropped the floating bubbles use case's toString as well as its marker, so no class names
      * it. The use case is then the final class keeping the session alone whose method takes the
-     * viewer's config, an Integer and a Function0, reads the config's source and answers its
+     * viewer's config, an enum and a Function0, reads the config's source and answers its
      * no-bubbles state first, and it's guarded the same way.
      */
     @Test
     fun aBubblesUseCaseNamedNowhereIsFoundByItsShape() {
         val context = PatchContexts.of(classes(bubblesShape = "unnamed"))
 
-        context.hideReelParts()
+        hideReelParts()
 
         assertBubblesGuarded("unnamed", context.mutableClassDefBy(BUBBLES).methods.single(), "$NO_BUBBLES->A00:$NO_BUBBLES")
     }
 
-    /** Two such use cases, or one keeping more than the session, taking no Integer or never reading the source, fail the patch. */
+    /** Two such use cases, or one keeping more than the session, taking no enum or never reading the source, fail the patch. */
     @Test
     fun anUnnamedBubblesUseCaseItCantTellFailsThePatch() {
-        for (case in listOf("unnamed twice", "unnamed keeping more", "unnamed without its Integer", "unnamed without the source")) {
-            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes(bubblesShape = case)).hideReelParts() }
+        for (case in listOf("unnamed twice", "unnamed keeping more", "unnamed without its enum", "unnamed without the source")) {
+            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes(bubblesShape = case)).let { _ -> hideReelParts() } }
             assertTrue("$case: ${failure.message}", failure.message!!.contains(FLOATING_BUBBLES))
         }
     }
@@ -275,7 +275,7 @@ class CleanUpReelsHookTest {
     @Test
     fun aLineTypeNamingNeitherFailsThePatch() {
         val context = PatchContexts.of(classes(typeNames = listOf("FOLLOWER_COUNT")))
-        val failure = assertThrows(PatchException::class.java) { context.hideReelParts() }
+        val failure = assertThrows(PatchException::class.java) { hideReelParts() }
         assertTrue(failure.message!!, failure.message!!.contains("FOLLOWED_BY"))
     }
 
@@ -288,7 +288,7 @@ class CleanUpReelsHookTest {
     fun aCheckHandedTheLineAnswersYesToLeaveItOut() {
         val context = PatchContexts.of(classes(handsLine = true))
 
-        context.hideReelParts()
+        hideReelParts()
 
         assertLineGuarded("handed", context.mutableClassDefBy(VIEW_UTIL).methods.single(), 1, 2, 1)
     }
@@ -297,13 +297,13 @@ class CleanUpReelsHookTest {
     @Test
     fun aCheckReadingAnotherLineFailsThePatch() {
         val context = PatchContexts.of(classes(overwritesLine = true))
-        assertThrows(PatchException::class.java) { context.hideReelParts() }
+        assertThrows(PatchException::class.java) { hideReelParts() }
     }
 
     @Test
     fun aMissingPartFailsThePatch() {
         val context = PatchContexts.of(classes(leaveOut = "ClipsMetaAiPillComponent_render"))
-        val failure = assertThrows(PatchException::class.java) { context.hideReelParts() }
+        val failure = assertThrows(PatchException::class.java) { hideReelParts() }
         assertTrue(failure.message!!, failure.message!!.contains("ClipsMetaAiPillComponent_render"))
     }
 
@@ -317,7 +317,7 @@ class CleanUpReelsHookTest {
             "no save button" to classes(leaveOut = SAVE_PARTS[0].marker),
             "no save count" to classes(leaveOut = SAVE_PARTS[1].marker),
         )) {
-            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).hideReelParts() }
+            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).let { _ -> hideReelParts() } }
             assertTrue("$case: ${failure.message}", failure.message!!.contains("maybeCreateSave"))
         }
     }
@@ -326,7 +326,7 @@ class CleanUpReelsHookTest {
     @Test
     fun aSingleMethodHoldingBothSaveMarkersFailsThePatch() {
         val both = classes(saveShape = "both")
-        val failure = assertThrows(PatchException::class.java) { PatchContexts.of(both).hideReelParts() }
+        val failure = assertThrows(PatchException::class.java) { PatchContexts.of(both).let { _ -> hideReelParts() } }
         assertTrue(failure.message!!, failure.message!!.contains("held by one method"))
     }
 
@@ -351,7 +351,7 @@ class CleanUpReelsHookTest {
             Triple("instance More button", classes(ufiShape = "instance more"), "is not a static builder"),
             Triple("paged More on its own", classes(ufiShape = "paged more alone"), "doesn't call A0H"),
         )) {
-            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).hideReelParts() }
+            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).let { _ -> hideReelParts() } }
             assertTrue("$case: ${failure.message}", failure.message!!.contains(expected))
         }
     }
@@ -368,7 +368,7 @@ class CleanUpReelsHookTest {
             Triple("sound button elsewhere", classes(pauseShape = "apart"), "not in the same component"),
             Triple("another scope", classes(pauseShape = "scope"), "same component scope"),
         )) {
-            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).hideReelParts() }
+            val failure = assertThrows(case, PatchException::class.java) { PatchContexts.of(classes).let { _ -> hideReelParts() } }
             assertTrue("$case: ${failure.message}", failure.message!!.contains(expected))
         }
     }
@@ -377,13 +377,44 @@ class CleanUpReelsHookTest {
     fun aMarkerInTwoMethodsFailsThePatch() {
         val copy = render("Lfixture/Copy;", "ClipsFollowButtonComponent_render")
         val context = PatchContexts.of(classes() + copy)
-        assertThrows(PatchException::class.java) { context.hideReelParts() }
+        assertThrows(PatchException::class.java) { hideReelParts() }
     }
 
     @Test
     fun aRenderOfAnotherShapeFailsThePatch() {
         val context = PatchContexts.of(classes(staticRender = "ClipsFriendlyViewerComponent_render"))
-        assertThrows(PatchException::class.java) { context.hideReelParts() }
+        assertThrows(PatchException::class.java) { hideReelParts() }
+    }
+
+    /**
+     * 460's x86 build keeps the poll's count in a static of the component's own class, which its
+     * render calls (0Rab.A00 on 386614100). A class with only the static, not a render, is no part.
+     */
+    @Test
+    fun aRenderAskingAStaticOfItsOwnForItsIdIsFound() {
+        val marker = "PollCTAComponent_render"
+        val poll = "Lfixture/OutlinedPoll;"
+        val count = "0x${RENDER_LITERALS.getValue(marker).toString(16)}"
+        val counts = { type: String ->
+            method(type, "A00", listOf("Lfixture/Votes;", "I"), "Ljava/lang/String;", 4, """
+                const v0, $count
+                const/4 v0, 0x0
+                return-object v0
+            """)
+        }
+        val outlined = classOf(
+            poll, "Lfixture/KComponent;", counts(poll),
+            method(poll, "A0p", listOf(scope), component, 4, """
+                const/4 v0, 0x0
+                invoke-static { v0, v0 }, $poll->A00(Lfixture/Votes;I)Ljava/lang/String;
+                invoke-static { v0, v0 }, $poll->A00(Lfixture/Votes;I)Ljava/lang/String;
+                return-object v0
+            """, static = false),
+        )
+        val other = "Lfixture/PollVotes;"
+        val context = PatchContexts.of(classes(leaveOut = marker) + outlined + classOf(other, "Ljava/lang/Object;", counts(other)))
+        val found = findReelParts().renders.entries.single { it.key.marker == marker }.value
+        assertEquals("the outlined poll's render", "$poll->A0p", "${found.definingClass}->${found.name}")
     }
 
     /** Both kinds of suggestion pill answer to the one switch, the shopping routes to the other (#332). */
@@ -400,13 +431,13 @@ class CleanUpReelsHookTest {
     @Test
     fun aProductButtonOfAnotherShapeFailsThePatch() {
         val context = PatchContexts.of(classes(productCtaLabel = "I"))
-        assertThrows(PatchException::class.java) { context.hideReelParts() }
+        assertThrows(PatchException::class.java) { hideReelParts() }
     }
 
     @Test
     fun aCheckThatIsNotABooleanFailsThePatch() {
         val context = PatchContexts.of(classes(checkReturns = "I"))
-        assertThrows(PatchException::class.java) { context.hideReelParts() }
+        assertThrows(PatchException::class.java) { hideReelParts() }
     }
 
     /**
@@ -469,6 +500,9 @@ class CleanUpReelsHookTest {
         // button's among them, and the classes the info overlay's render calls, the floating bubbles
         // check's among them.
         val more = mutableSetOf(CLIPS_VIEWER_SOURCE)
+        // And the enum the floating bubbles use case is handed right before its Function0.
+        more += sliced.flatMap { it.methods }.map { it.parameterTypes.map(Any::toString) }.filter { it.containsAll(BUBBLES_TAKES) }
+            .mapNotNull { it.getOrNull(it.indexOf(BUBBLES_TAKES.last()) - 1) }.filter { it.startsWith("LX/") }
         more += lineHolder.instructions().filter { it.opcode == Opcode.IGET_OBJECT }.map { ((it as ReferenceInstruction).reference as FieldReference).type }
         more += classesLoading(AUTHOR_INFO).flatMap { it.methods }.map { it.returnType }.filter { it.startsWith("L") }
         more += classesLoading(INFO_OVERLAY).flatMap { it.methods }.flatMap { it.instructions() }
@@ -491,15 +525,15 @@ class CleanUpReelsHookTest {
         ).distinctBy { it.type }
         // And the classes of the reply bar controller's fields, one of them the viewer's state holding its
         // config (#804). The controller's marker is gone from 456 on, so a first look finds it.
-        val replyController = PatchContexts.of(first).findReelParts().replyBar.created.definingClass
+        val replyController = PatchContexts.of(first).let { _ -> findReelParts() }.replyBar.created.definingClass
         val stateTypes = first.single { it.type == replyController }.fields
             .filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.type.startsWith("L") }.map { it.type }.toSet() - first.map { it.type }.toSet()
         val classes = first + FixtureDex.classes(bundle, stateTypes).values.map { ImmutableClassDef.of(it) }
         val byType = classes.associateBy { it.type }
         val context = PatchContexts.of(classes)
 
-        val sites = context.findReelParts()
-        context.hideReelParts(sites)
+        val sites = findReelParts()
+        hideReelParts(sites)
 
         fun after(before: Method) = context.mutableClassDefBy(before.definingClass).methods.single {
             it.name == before.name && it.parameterTypes.map(Any::toString) == before.parameterTypes.map(Any::toString)
@@ -627,7 +661,14 @@ class CleanUpReelsHookTest {
         assertHolder(PRODUCT_CTA.marker, productBefore)
         val productAfter = after(productBefore)
         assertEquals("$label: ${PRODUCT_CTA.marker} size", productBefore.instructions().size + 5, productAfter.instructions().size)
-        assertGuardFirst("$label: ${PRODUCT_CTA.marker}", PRODUCT_CTA, productAfter)
+        assertGuardFirst("$label: ${PRODUCT_CTA.marker}", PRODUCT_CTA, productAfter, sites.productCtaAt)
+        // On 460 the CTA's render builds the button itself: the guard goes in right where it found a product and a label.
+        if (sites.productCtaAt > 0) {
+            val asked = productBefore.instructions().subList(sites.productCtaAt - 7, sites.productCtaAt)
+            assertEquals("$label: the product the render asks for", "Lcom/instagram/user/model/ProductDetailsProductItemDictIntf;",
+                ((asked.first() as ReferenceInstruction).reference as MethodReference).returnType)
+            assertEquals("$label: the label's check", Opcode.IF_LEZ, asked.last().opcode)
+        }
         // A paused reel's big pause icon and sound button (#686): one instance builder each in one
         // component, guarded first, growing by the guard alone, and asked by nothing else.
         val pauseBuilders = PAUSE_PARTS.map { part -> sites.pauses.getValue(part).also { assertHolder(part.marker, it) } }
@@ -1016,8 +1057,8 @@ class CleanUpReelsHookTest {
         assertEquals("$what: one hide", 1, code.count { (it as? ReferenceInstruction)?.reference?.toString() == hide })
     }
 
-    private fun assertGuardFirst(what: String, part: ReelPart, method: Method) {
-        val code = method.instructions()
+    private fun assertGuardFirst(what: String, part: ReelPart, method: Method, at: Int = 0) {
+        val code = method.instructions().drop(at)
         val answer = if (part.check) Opcode.RETURN else Opcode.RETURN_OBJECT
         assertEquals(
             "$what: the guard's opcodes",
@@ -1188,13 +1229,13 @@ class CleanUpReelsHookTest {
     }
 
     /**
-     * The floating bubbles use case shaped like 459's (0AQz on 386513489), with no toString and no
+     * The floating bubbles use case shaped like 460's (0BWN on 386614099), with no toString and no
      * marker: a final class keeping the session alone, whose method takes the viewer's config, an
-     * Integer and a Function0, answers its no-bubbles state when the reel isn't shown, and reads the
+     * enum and a Function0, answers its no-bubbles state when the reel isn't shown, and reads the
      * config's source after. [shape] breaks it or makes two.
      */
     private fun unnamedBubbles(shape: String): List<ClassDef> {
-        val integer = if (shape == "unnamed without its Integer") "Ljava/lang/Long;" else "Ljava/lang/Integer;"
+        val enum = if (shape == "unnamed without its enum") "Ljava/lang/Integer;" else LINE_TYPE
         val read = if (shape == "unnamed without the source") "" else "iget-object v0, p2, $VIEWER_CONFIG->source:$CLIPS_VIEWER_SOURCE"
         fun useCase(type: String): ClassDef {
             val fields = listOf("session" to BUBBLES_SESSION) + if (shape == "unnamed keeping more") listOf("flags" to "I") else emptyList()
@@ -1203,7 +1244,7 @@ class CleanUpReelsHookTest {
                 fields.map { (name, kind) -> ImmutableField(type, name, kind, AccessFlags.PUBLIC.value, null, null, null) },
                 listOf(
                     method(
-                        type, "A00", listOf("Lfixture/Item;", VIEWER_CONFIG, "Lfixture/Item;", integer, "Lkotlin/jvm/functions/Function0;", "Z"),
+                        type, "A00", listOf("Lfixture/Item;", VIEWER_CONFIG, "Lfixture/Item;", enum, "Lkotlin/jvm/functions/Function0;", "Z"),
                         BUBBLES_STATE, 8,
                         """
                             if-nez p6, :shown
@@ -1455,7 +1496,7 @@ class CleanUpReelsHookTest {
                     type, name, parameters.map { ImmutableMethodParameter(it, null, null) }, returns, flags, null, null,
                     ImmutableMethodImplementation(registers, emptyList(), null, null),
                 ),
-            ).apply { addInstructionsWithLabels(0, body.trimIndent()) },
+            ).apply { addInstructions(0, body.trimIndent()) },
         )
     }
 

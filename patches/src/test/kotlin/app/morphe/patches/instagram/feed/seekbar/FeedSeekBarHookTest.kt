@@ -51,8 +51,8 @@ class FeedSeekBarHookTest {
      * The patch finds the feed's player and its progress callback, the holder's view and the
      * controller's seek (the one a SeekBar listener's onStopTrackingTouch makes), and the player's
      * pause and play that listener makes around the seek (#472), fills every stub and hands the
-     * callback to the extension first thing. Each build has its own names; on 459.0.0.47.68's arm64
-     * build 386513489 the post is read from LX/019S;->A03 (458's 386421780 read LX/04PO;->A03).
+     * callback to the extension first thing. Each build has its own names; on 460.0.0.45.74's arm64
+     * build 386614099 the post is read from LX/02S9;->A03 (459's 386513489 read LX/019S;->A03).
      */
     @Test
     fun eachDeclaredBuildFindsTheSeekAndHooksThePlayer() {
@@ -61,12 +61,12 @@ class FeedSeekBarHookTest {
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
                 val sites = builds(bundle, bundle.name)
-                if (version == "459.0.0.47.68") {
+                if (version == "460.0.0.45.74") {
                     assertEquals(
                         "${bundle.name}: the player, its progress callback, the holder's view, the seek, the pause and the play",
                         listOf(
-                            "LX/03jF;", "G0J", "LX/0Knn;->CBR()Landroid/view/View;", "LX/05k3;->A0X(IZ)V",
-                            "LX/03jF;->A0I(Ljava/lang/String;)V", "LX/03jF;->A06(LX/03jF;Ljava/lang/String;ZZZZ)V",
+                            "LX/03kF;", "G8V", "LX/0Ha2;->CG5()Landroid/view/View;", "LX/05Wb;->A0Y(IZ)V",
+                            "LX/03kF;->A0Q(Ljava/lang/String;)V", "LX/03kF;->A0C(LX/03kF;Ljava/lang/String;ZZZZ)V",
                         ),
                         listOf(
                             sites.player, sites.progress, sites.view.toString(), sites.seek.toString(),
@@ -90,8 +90,8 @@ class FeedSeekBarHookTest {
     fun aSecondRunRefuses() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val context = PatchContexts.of(classes(bundle))
-        context.hookFeedSeek(context.findFeedSeek())
-        val failure = assertThrows(PatchException::class.java) { context.findFeedSeek() }
+        hookFeedSeek(findFeedSeek())
+        val failure = assertThrows(PatchException::class.java) { findFeedSeek() }
         assertTrue(failure.message, failure.message!!.contains("already calls $FEED_SEEK_BAR"))
     }
 
@@ -108,7 +108,7 @@ class FeedSeekBarHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.findFeedSeek() }
+            val failure = assertThrows(expected, PatchException::class.java) { findFeedSeek() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             if (classes.any { it.type == player }) {
                 val methods = context.mutableClassDefBy(player).methods
@@ -128,8 +128,8 @@ class FeedSeekBarHookTest {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val FEED_MEDIA = FixtureDex.models(bundle).media
         val all = classes(bundle)
-        val sites = PatchContexts.of(all).findFeedSeek()
-        val builder = PatchContexts.of(all).findFeedSeekSheet(sites).builder.definingClass
+        val sites = PatchContexts.of(all).let { _ -> findFeedSeek() }
+        val builder = PatchContexts.of(all).let { _ -> findFeedSeekSheet(sites) }.builder.definingClass
         val handCut = all.filter { it.type != FEED_MEDIA }.map {
             ImmutableClassDef(it.type, it.accessFlags, it.superclass, it.interfaces, it.sourceFile, it.annotations, it.fields, it.methods)
         }
@@ -139,7 +139,7 @@ class FeedSeekBarHookTest {
             all.filter { it.type != builder } to "turning a $SPRITESHEET_INFO into a map, found 0",
         )
         for ((classes, expected) in cases) {
-            val failure = assertThrows(expected, PatchException::class.java) { PatchContexts.of(classes).findFeedSeekSheet(sites) }
+            val failure = assertThrows(expected, PatchException::class.java) { PatchContexts.of(classes).let { _ -> findFeedSeekSheet(sites) } }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
         }
     }
@@ -150,10 +150,10 @@ class FeedSeekBarHookTest {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val classes = classes(bundle).filter { it.type != PANDO_SPRITE_CANDIDATES }
         val context = PatchContexts.of(classes)
-        val sites = context.findFeedSeek()
-        val sheet = context.findFeedSeekSheet(sites)
+        val sites = findFeedSeek()
+        val sheet = findFeedSeekSheet(sites)
         assertEquals("no chain without the tree-backed candidates", null, sheet.scrubber)
-        context.hookFeedSeekSheet(sites, sheet)
+        hookFeedSeekSheet(sites, sheet)
         val reader = context.mutableClassDefBy(FEED_SEEK_READER)
         fun first(name: String) = reader.methods.single { it.name == name }.code().first().opcode
         assertEquals("the post's own strip is still read", Opcode.CHECK_CAST, first("sheet"))
@@ -165,17 +165,17 @@ class FeedSeekBarHookTest {
         val FEED_MEDIA = FixtureDex.models(bundle).media
         val classes = classes(bundle)
         val context = PatchContexts.of(classes)
-        val sites = context.findFeedSeek()
-        val sheet = context.findFeedSeekSheet(sites)
-        context.hookFeedSeek(sites)
-        context.hookFeedSeekSheet(sites, sheet)
+        val sites = findFeedSeek()
+        val sheet = findFeedSeekSheet(sites)
+        hookFeedSeek(sites)
+        hookFeedSeekSheet(sites, sheet)
         for (key in listOf(SPRITE_URLS, "thumbnail_width", "thumbnail_height", "thumbnails_per_row", "max_thumbnails_per_sprite", "thumbnail_duration")) {
-            assertTrue("$label: the map holds $key", context.loadsString(sheet.builder, key))
+            assertTrue("$label: the map holds $key", loadsString(sheet.builder, key))
         }
-        if (label.contains("386513489")) {
+        if (label.contains("386614099")) {
             assertEquals(
                 "$label: the post, its strip and the strip's map",
-                listOf("LX/019S;->A03:Ljava/lang/Object;", "hush\$thumbnails", "LX/09le;", "A02"),
+                listOf("LX/02S9;->A03:Ljava/lang/Object;", "hush\$thumbnails", "LX/09jg;", "A02"),
                 listOf(sheet.media.toString(), sheet.getter.name, sheet.builder.definingClass, sheet.builder.name),
             )
         }
@@ -223,10 +223,11 @@ class FeedSeekBarHookTest {
             scrubber.map { it.definingClass to it.returnType },
         )
         assertEquals("$label: the map is the same builder's", sheet.builder.name, scrubber.last().name)
-        if (label.contains("386513489")) {
+        if (label.contains("386614099")) {
             // 459 keeps image_versions2 in Media's holder, so the first is the getter heldGetter writes.
-            // ImageInfo's second strip candidates getter and the candidates' sheet getter (458's DHM and E2z).
-            assertEquals("$label: the reel strip's getters", listOf("hush\$image_versions2", "DCK", "Dwu"), scrubber.dropLast(1).map { it.name })
+            // ImageInfo's second strip candidates getter and the candidates' sheet getter (459's DCK and Dwu): their
+            // tree-backed twins still read the same keys, 0x484def3d and 0x5c13d641.
+            assertEquals("$label: the reel strip's getters", listOf("hush\$image_versions2", "DHh", "E2v"), scrubber.dropLast(1).map { it.name })
         }
         return sites
     }

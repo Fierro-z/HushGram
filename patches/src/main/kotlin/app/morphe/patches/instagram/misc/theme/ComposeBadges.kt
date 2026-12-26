@@ -5,12 +5,14 @@
 package app.morphe.patches.instagram.misc.theme
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patches.instagram.misc.extension.classesLoading
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.loadsString
+import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.patchLog
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -39,7 +41,7 @@ internal const val FOLDER_CHIP_CONTENT =
 internal const val FOLDER_CHIP_TRACE_KEY = 0x615bc9e1
 
 /** Whether [method] starts the chip content's Compose trace, by its label or its key. */
-internal fun BytecodePatchContext.tracesFolderChip(method: Method): Boolean =
+internal fun tracesFolderChip(method: Method): Boolean =
     loadsString(method, FOLDER_CHIP_CONTENT) || startsFolderChipTrace(method)
 
 /** Whether [method] loads [FOLDER_CHIP_TRACE_KEY], as 456's chip content does to start its trace. */
@@ -59,16 +61,16 @@ internal class ChipDot(val method: Method, val call: Int, val color: Int)
  * accent color lays on the theme can't reach it. The content is the method starting its trace (see
  * [tracesFolderChip]); of its background calls (see [paletteBackgrounds]), the chip's own reads its
  * color from the content's own field and the dot's from a palette object's long field.
- * Answers null with a warning when there's not exactly one such call or something jumps onto it, and
+ * Answers null with a note when there's not exactly one such call or something jumps onto it, and
  * refuses without the extension's hook.
  */
-internal fun BytecodePatchContext.findChipDot(): ChipDot? {
+internal fun findChipDot(): ChipDot? {
     val contents = (classesLoadingString(FOLDER_CHIP_CONTENT) + classesLoading(FOLDER_CHIP_TRACE_KEY.toLong()))
         .distinctBy { it.type }
         .flatMap { type -> type.methods.filter { tracesFolderChip(it) } }
-    val dots = contents.flatMap { method -> method.paletteBackgrounds().map { (call, color) -> ChipDot(method, call, color) } }
+    val dots = contents.flatMap { method -> paletteBackgrounds(method).map { (call, color) -> ChipDot(method, call, color) } }
     if (dots.size != 1) {
-        patchLog.warning("$PATCH: ${dots.size} folder chip dots found, not one, so the Messages chips keep Instagram's red dot")
+        patchLog.info("$PATCH: ${dots.size} folder chip dots found, not one, so the Messages chips keep Instagram's red dot")
         return null
     }
     if (classDefByOrNull(ACCENT_THEME)?.methods?.any {
@@ -80,7 +82,7 @@ internal fun BytecodePatchContext.findChipDot(): ChipDot? {
     }
     val dot = dots.single()
     if (dot.call in dot.method.jumpTargets()) {
-        patchLog.warning("$PATCH: something jumps onto the folder chip's dot, so the Messages chips keep Instagram's red dot")
+        patchLog.info("$PATCH: something jumps onto the folder chip's dot, so the Messages chips keep Instagram's red dot")
         return null
     }
     return dot
@@ -91,7 +93,7 @@ internal fun BytecodePatchContext.findChipDot(): ChipDot? {
  * the background call, and paints with its answer instead (#671). Nothing jumps there, and both of
  * the palette's paths have joined by then. Leaves the chips as they are when there's no one dot.
  */
-internal fun BytecodePatchContext.tintChipDot() {
+internal fun tintChipDot() {
     val dot = findChipDot() ?: return
     val method = mutableClassDefBy(dot.method.definingClass).methods.single {
         it.name == dot.method.name && it.parameterTypes.map(Any::toString) == dot.method.parameterTypes.map(Any::toString) &&
@@ -107,27 +109,24 @@ internal fun BytecodePatchContext.tintChipDot() {
 }
 
 /**
- * This method's background calls painting a color read from a palette: each static
- * (Object, Object, long)Object, or (Object, long)Object as the armeabi-v7a build calls it, whose long
+ * [method]'s background calls painting a color read from a palette: each static
+ * (Object, Object, long)Object, or (Object, long)Object as the armeabi-v7a build calls it, or a static
+ * laying out what it painted too ([laysOutBackground]), whose long
  * pair was last written, going back through the code, by an `iget-wide` of a long field of another
  * class, or by the result of another class's static long read, as 456's armeabi-v7a build reads a
  * Prism token (`LX/0T63;->A06` on 386214562). Answers the call's index and the pair's first register.
  */
-internal fun Method.paletteBackgrounds(): List<Pair<Int, Int>> {
-    val code = implementation?.instructions?.toList().orEmpty()
+internal fun paletteBackgrounds(method: Method): List<Pair<Int, Int>> {
+    val code = method.implementation?.instructions?.toList().orEmpty()
     return code.indices.mapNotNull { at ->
         val call = code[at]
         if (call.opcode != Opcode.INVOKE_STATIC) return@mapNotNull null
         val called = (call as ReferenceInstruction).reference as MethodReference
         val parameters = called.parameterTypes.map(Any::toString)
-        if (parameters.size !in 2..3 || parameters.last() != "J" || !parameters.dropLast(1).all { it.startsWith("L") } ||
-            !called.returnType.startsWith("L")
-        ) {
-            return@mapNotNull null
-        }
+        if (!called.paints(2..3) && !laysOutBackground(called)) return@mapNotNull null
         val passed = call as FiveRegisterInstruction
         if (passed.registerCount != parameters.size + 1) return@mapNotNull null
-        val registers = listOf(passed.registerC, passed.registerD, passed.registerE, passed.registerF).take(passed.registerCount)
+        val registers = passed.passed()
         val color = registers[registers.size - 2]
         if (registers.last() != color + 1) return@mapNotNull null
         val read = code.lastWriteOf(at, color) ?: return@mapNotNull null
@@ -138,9 +137,36 @@ internal fun Method.paletteBackgrounds(): List<Pair<Int, Int>> {
                 ?.let { (it as ReferenceInstruction).reference as MethodReference }?.takeIf { it.returnType == "J" }?.definingClass
             else -> null
         }
-        if (palette == null || palette == definingClass) return@mapNotNull null
+        if (palette == null || palette == method.definingClass) return@mapNotNull null
         at to color
     }
+}
+
+/** Whether this is a background call: [taken] parameters, all objects but the last, a long, answering an object. */
+private fun MethodReference.paints(taken: IntRange): Boolean {
+    val parameters = parameterTypes.map(Any::toString)
+    return parameters.size in taken && parameters.last() == "J" && parameters.dropLast(1).all { it.startsWith("L") } && returnType.startsWith("L")
+}
+
+private fun FiveRegisterInstruction.passed(): List<Int> =
+    listOf(registerC, registerD, registerE, registerF, registerG).take(registerCount)
+
+/**
+ * Whether [called] is a static (composer, modifier, shape, long) void that starts by handing the last
+ * three to a background call, then lays the result out: 460's arm64 build paints the chip's dot with
+ * one (0U45.A1H on 386614099). An icon's draw has the same shape and hands them to something else.
+ */
+private fun laysOutBackground(called: MethodReference): Boolean {
+    val parameters = called.parameterTypes.map(Any::toString)
+    if (called.returnType != "V" || parameters.size != 4 || parameters.last() != "J" || !parameters.dropLast(1).all { it.startsWith("L") }) return false
+    val body = classDefByOrNull(called.definingClass)?.methods?.singleOrNull {
+        it.name == called.name && it.returnType == "V" && it.parameterTypes.map(Any::toString) == parameters
+    } ?: return false
+    val first = body.implementation?.instructions?.firstOrNull() ?: return false
+    if (first.opcode != Opcode.INVOKE_STATIC) return false
+    val handed = body.localRegisterCount() + 1
+    return ((first as ReferenceInstruction).reference as MethodReference).paints(3..3) &&
+        (first as FiveRegisterInstruction).passed() == List(4) { handed + it }
 }
 
 /** The last instruction before [at] writing [register], as one register or half of a pair, or null for none. */

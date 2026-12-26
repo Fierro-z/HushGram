@@ -4,10 +4,11 @@
  */
 package app.morphe.patches.instagram.metaai
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -39,7 +40,8 @@ internal const val MUSE_BUTTON_VIEW = "HatchUpsellVideoButton"
 /**
  * What the static method filling the profile's top bar takes, in order: the activity, a context,
  * the session, the bar's two groups of buttons, its logger (any class, since Redex renames it), the
- * list of the bar's items and a callback.
+ * list of the bar's items and a callback. 460 dropped the callback, which its filler never called
+ * (LX/0Avz;->A03 on 386614099, 459's LX/0Btq;->A02), and kept the seven before it as they were.
  */
 private val BAR_FILLER = listOf(
     "Landroid/app/Activity;", "Landroid/content/Context;", "Lcom/instagram/common/session/UserSession;",
@@ -82,7 +84,7 @@ internal class MuseButtonTest(
  * what it tests isn't what the walk of its list took next, or when something else jumps into the
  * branch.
  */
-internal fun BytecodePatchContext.findMuseButtonTest(): MuseButtonTest {
+internal fun findMuseButtonTest(): MuseButtonTest {
     val bar = classDefByOrNull(PROFILE_ACTION_BAR)
         ?: throw PatchException("Hide Meta AI: the profile's top bar $PROFILE_ACTION_BAR is missing")
     val calls = bar.methods.flatMap { it.code() }.mapNotNull { it.staticCall() }.filter { it.fillsBar() }
@@ -151,7 +153,7 @@ private fun itemLoop(filler: Method, code: List<Instruction>, where: String, ite
  * filled, so off and Pause add it the way Instagram does. The answer goes in a local that nothing
  * reads from the branch's start or from the loop's head.
  */
-internal fun BytecodePatchContext.holdMuseButton(test: MuseButtonTest) {
+internal fun holdMuseButton(test: MuseButtonTest) {
     val method = mutableClassDefBy(test.type).methods.single {
         it.name == test.name && it.returnType == "V" && it.parameterTypes.map(CharSequence::toString) == test.parameters
     }
@@ -161,7 +163,7 @@ internal fun BytecodePatchContext.holdMuseButton(test: MuseButtonTest) {
     if (!intact) throw PatchException("Hide Meta AI: something moved ${test.type}->${test.name}'s Muse test before it was hooked")
     val start = test.branch + 1
     val answer = method.freeLocalsAt("Hide Meta AI", start, 1, targets = listOf(test.loop), highest = 255).single()
-    method.addInstructionsWithLabels(
+    method.addInstructions(
         start,
         """
             invoke-static { }, $MUSE_BUTTON
@@ -173,7 +175,7 @@ internal fun BytecodePatchContext.holdMuseButton(test: MuseButtonTest) {
 }
 
 /** Whether [call]'s own code makes one of the [views]. */
-private fun BytecodePatchContext.makesView(call: MethodReference, views: Set<String>): Boolean {
+private fun makesView(call: MethodReference, views: Set<String>): Boolean {
     val parameters = call.parameterTypes.map(CharSequence::toString)
     val callee = classDefByOrNull(call.definingClass)?.methods?.firstOrNull {
         it.name == call.name && it.returnType == call.returnType && it.parameterTypes.map(CharSequence::toString) == parameters
@@ -207,10 +209,10 @@ private fun itemTestedFor(code: List<Instruction>, call: Int): String? {
 
 private val MUSE_OBJECT_MOVES = setOf(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16)
 
-/** Whether this is the filler's shape: [BAR_FILLER], answering nothing. */
+/** Whether this is the filler's shape: [BAR_FILLER], with or without its last, the callback, answering nothing. */
 private fun MethodReference.fillsBar(): Boolean {
     val takes = parameterTypes.map(CharSequence::toString)
-    return returnType == "V" && takes.size == BAR_FILLER.size &&
+    return returnType == "V" && (takes.size == BAR_FILLER.size || takes.size == BAR_FILLER.size - 1) &&
         BAR_FILLER.zip(takes).all { (wanted, taken) -> wanted?.equals(taken) ?: taken.startsWith("L") }
 }
 

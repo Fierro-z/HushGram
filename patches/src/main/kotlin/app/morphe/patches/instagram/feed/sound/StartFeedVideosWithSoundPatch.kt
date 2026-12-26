@@ -5,12 +5,13 @@
 package app.morphe.patches.instagram.feed.sound
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstruction
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.removeInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -48,7 +49,7 @@ internal const val FEED_KEEPS_MUTED = "$FEED_SOUND->keepsMuted()I"
 /** A string only the feed video controller loads, in its volume key handler. */
 internal const val FEED_CONTROLLER_STRING = "feed_video_crash_when_adjusting_volume"
 
-private val BytecodePatchContext.MEDIA: String get() = modelMedia
+private val MEDIA: String get() = modelMedia
 private const val USER_SESSION = "Lcom/instagram/common/session/UserSession;"
 
 private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
@@ -91,7 +92,7 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  * couldn't find.
  */
 @Suppress("unused")
-val startFeedVideosWithSoundPatch = bytecodePatch(
+val startFeedVideosWithSoundPatch = patch(
     name = "Start feed videos with sound",
     description = "Starts videos on Home with their sound on, the same as tapping a video's speaker, and a photo " +
         "post's song too, or keeps videos muted while reels play with sound. Your phone's ringer and volume still " +
@@ -134,7 +135,8 @@ internal class FeedSoundSite(
 /**
  * The feed controller is the one class loading [FEED_CONTROLLER_STRING]. Its video start is the one
  * instance method returning void with the parameters (Media, x, y, z, int, int, int, boolean,
- * boolean, boolean) that makes one new state object, by a constructor taking (Media, x, int, int,
+ * boolean, boolean), and in 460 an Integer before the ints (LX/03kF;->A03 on arm64, which the old
+ * method of ten hands a null and a start at a given place hands that place), that makes one new state object, by a constructor taking (Media, x, int, int,
  * int, boolean, boolean), and then calls a method of that object taking one boolean, on the
  * register the object was made in. The register that call hands over is the flag, and every write
  * to it before the call must be a 0 or a 1.
@@ -143,14 +145,15 @@ internal class FeedSoundSite(
  * audio state is the one the Reels audio toggle flips ([findAudioState]); its factory and setter
  * must be reachable from the controller's package.
  */
-internal fun BytecodePatchContext.findFeedSoundSite(): FeedSoundSite {
+internal fun findFeedSoundSite(): FeedSoundSite {
     val holders = classesLoadingString(FEED_CONTROLLER_STRING)
     val controller = holders.singleOrNull()
         ?: refuse("expected one class loading \"$FEED_CONTROLLER_STRING\", found ${holders.size}")
     val starts = controller.methods.filter { method ->
         val p = method.parameterTypes.map(Any::toString)
+        val numbers = p.drop(4).let { if (it.firstOrNull() == "Ljava/lang/Integer;") it.drop(1) else it }
         !AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" && method.implementation != null &&
-            p.size == 10 && p[0] == MEDIA && p.slice(4..6).all { it == "I" } && p.slice(7..9).all { it == "Z" }
+            p.firstOrNull() == MEDIA && numbers == listOf("I", "I", "I", "Z", "Z", "Z")
     }
     val found = starts.mapNotNull { method -> flagCall(method)?.let { method to it } }
     val (start, call) = found.singleOrNull()
@@ -191,7 +194,7 @@ internal fun BytecodePatchContext.findFeedSoundSite(): FeedSoundSite {
 private class FlagCall(val index: Int, val flag: Int)
 
 /** The sound flag call in [method], or null when the method doesn't have the one shape described above. */
-private fun BytecodePatchContext.flagCall(method: Method): FlagCall? {
+private fun flagCall(method: Method): FlagCall? {
     val code = method.code()
     val newest = mutableMapOf<String, Pair<Int, Int>>()
     val made = mutableListOf<Triple<Int, Int, String>>()
@@ -323,7 +326,7 @@ internal fun writesReaching(method: Method, at: Int, register: Int): Set<Int> {
  * start has five, `06mS.A0D` on 386314341): the call goes in again right after itself, the hook in
  * front of that copy, and the original comes out, handing its label to the hook's first instruction.
  */
-internal fun BytecodePatchContext.applyFeedSound(site: FeedSoundSite) {
+internal fun applyFeedSound(site: FeedSoundSite) {
     val (answer, state, extra) = site.scratch
     val setter = if (site.setter.parameterTypes.size == 2) {
         "const/4 v$extra, 0x0\n                invoke-virtual { v$state, v${site.flag}, v$extra }, ${site.setter}"
@@ -336,7 +339,7 @@ internal fun BytecodePatchContext.applyFeedSound(site: FeedSoundSite) {
             site.index + 1,
             "invoke-virtual { v${call.registerC}, v${call.registerD} }, ${(call as ReferenceInstruction).reference}",
         )
-        addInstructionsWithLabels(
+        addInstructions(
             site.index + 1,
             """
                 if-nez v${site.flag}, :loud
@@ -363,7 +366,7 @@ internal fun BytecodePatchContext.applyFeedSound(site: FeedSoundSite) {
     }
 }
 
-private fun BytecodePatchContext.mutable(method: Method): MutableMethod =
+private fun mutable(method: Method): MutableMethod =
     mutableClassDefBy(method.definingClass).methods.single {
         it.name == method.name && it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString) &&
             it.returnType == method.returnType

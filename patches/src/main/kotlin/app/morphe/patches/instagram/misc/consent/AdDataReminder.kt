@@ -4,9 +4,10 @@
  */
 package app.morphe.patches.instagram.misc.consent
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -16,11 +17,14 @@ import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.stringLoadedAt
 import app.morphe.util.addInstructionsAtControlFlowLabel
+import app.morphe.util.namedRegisters
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
@@ -56,19 +60,41 @@ private const val OBJECT = "Ljava/lang/Object;"
 private fun Method.isBloksSuccess() = !AccessFlags.STATIC.isSet(accessFlags) && returnType == "V" &&
     parameterTypes.map(Any::toString) == listOf(OBJECT)
 
-/** Where [code] calls the static that builds Bloks over an activity. */
+/** The static this calls, or null for anything else. */
+private fun Instruction.staticCall() = if (opcode != Opcode.INVOKE_STATIC && opcode != Opcode.INVOKE_STATIC_RANGE) null else
+    (this as ReferenceInstruction).reference as MethodReference
+
+private fun MethodReference.takesActivityAfterArray() = parameterTypes.map(Any::toString).take(SHOW_OVER_ACTIVITY.size) == SHOW_OVER_ACTIVITY
+
+/** Where [code] calls the static that builds Bloks over an activity, or one that hands it the null SparseArray itself. */
 private fun showCalls(code: List<Instruction>) = code.indices.filter { at ->
-    val call = code[at]
-    val static = call.opcode == Opcode.INVOKE_STATIC || call.opcode == Opcode.INVOKE_STATIC_RANGE
-    static && ((call as ReferenceInstruction).reference as MethodReference).parameterTypes
-        .map(Any::toString).take(SHOW_OVER_ACTIVITY.size) == SHOW_OVER_ACTIVITY
+    code[at].staticCall()?.let { it.takesActivityAfterArray() || handsOverNullArray(it) } == true
+}
+
+/**
+ * Whether [call] takes the activity first and starts by loading a null and handing it, the activity
+ * and the rest to the static that builds Bloks over an activity. 460's v7a build drops the array the
+ * callback always gave as null from the static between them (0PCV.A00 on 386614098, which hands
+ * 03xE.A03 the null).
+ */
+private fun handsOverNullArray(call: MethodReference): Boolean {
+    val takes = call.parameterTypes.map(Any::toString)
+    if (takes.firstOrNull() != SHOW_OVER_ACTIVITY.last()) return false
+    val method = classDefByOrNull(call.definingClass)?.methods?.singleOrNull {
+        AccessFlags.STATIC.isSet(it.accessFlags) && it.name == call.name && it.returnType == call.returnType && it.parameterTypes.map(Any::toString) == takes
+    } ?: return false
+    val code = method.implementation?.instructions?.toList().orEmpty()
+    val none = code.getOrNull(0) as? NarrowLiteralInstruction ?: return false
+    val build = code.getOrNull(1) ?: return false
+    return none.narrowLiteral == 0 && build.staticCall()?.takesActivityAfterArray() == true &&
+        build.namedRegisters().take(2) == listOf((none as OneRegisterInstruction).registerA, method.localRegisterCount())
 }
 
 /**
  * The types the Quick Promotion controller makes right after asking for [CONSENT_QP_APP]: the first
  * new-instance after each load of the string, in every method that loads it.
  */
-internal fun BytecodePatchContext.consentQpCallbacks(): Set<String> =
+internal fun consentQpCallbacks(): Set<String> =
     classesLoadingString(CONSENT_QP_APP).flatMap { holder ->
         holder.methods.filter { loadsString(it, CONSENT_QP_APP) }.flatMap { method ->
             val code = method.implementation?.instructions?.toList() ?: emptyList()
@@ -123,7 +149,7 @@ private fun Method.hasSpareRegister(): Boolean {
  * and the shared host activity is left alone so the flow still opens from a settings link or a
  * tapped button. Answers null on success, or why not.
  */
-internal fun BytecodePatchContext.skipAdDataReminder(hook: String): String? {
+internal fun skipAdDataReminder(hook: String): String? {
     val callbacks = consentQpCallbacks()
     val callback = callbacks.singleOrNull()
         ?: return "expected one callback made after asking for $CONSENT_QP_APP, found ${callbacks.size}: ${callbacks.sorted()}"
@@ -171,7 +197,7 @@ internal fun BytecodePatchContext.skipAdDataReminder(hook: String): String? {
 }
 
 private fun MutableMethod.askFirst(hook: String, route: String, leave: String) {
-    addInstructionsWithLabels(
+    addInstructions(
         0,
         """
             const-string v0, "$route"

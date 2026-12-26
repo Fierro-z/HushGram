@@ -13,7 +13,9 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 
@@ -365,6 +367,41 @@ public class QuickSendTest {
         assertEquals("row people fetched in place of apps 2, " + QuickSend.FETCHED + " 1", counted());
     }
 
+    /**
+     * #889: Instagram reads the test twice for one row, for who goes in it and for its layout. Both get
+     * the same answer in every setup, or people's faces land in the apps' layout and Instagram crashes.
+     */
+    @Test
+    public void theRowsLayoutAlwaysMatchesWhoIsInIt() {
+        for (int switches = 0; switches < 4; switches++) {
+            Settings.QUICK_SEND.save((switches & 1) != 0);
+            Settings.MORE_QUICK_SEND_PEOPLE.save((switches & 2) != 0);
+            for (int answer = 0; answer < 2; answer++) {
+                assertEquals("switches " + switches + ", answer " + answer, QuickSend.fetched(answer), QuickSend.fetchedLayout(answer));
+            }
+        }
+    }
+
+    /**
+     * #1181 and #1231: a finger is matched to a face from where the popup starts on the screen, not
+     * from the status bar's height, and the row keeps Instagram's number until its popup is open.
+     */
+    @Test
+    public void aFingerIsMatchedFromWhereThePopupStarts() {
+        Activity activity = Utils.getActivity();
+        PopupWindow popup = new PopupWindow(new FrameLayout(activity), -1, -1);
+        assertEquals("not open yet", 90, QuickSend.rowTop(popup, 90));
+        popup.showAtLocation(activity.getWindow().getDecorView(), Gravity.NO_GRAVITY, 0, 0);
+        shadowOf(Looper.getMainLooper()).idle();
+        int[] onScreen = new int[2];
+        int[] inWindow = new int[2];
+        popup.getContentView().getLocationOnScreen(onScreen);
+        popup.getContentView().getLocationInWindow(inWindow);
+        assertEquals("open", onScreen[1] - inWindow[1], QuickSend.rowTop(popup, 90));
+        PauseForTests.pause(HushgramPause.Reason.SWITCH);
+        assertEquals("paused", 90, QuickSend.rowTop(popup, 90));
+    }
+
     /** #889: each hold that reaches the row is counted, and so is what Instagram's kept row did to it. */
     @Test
     public void whatAKeptRowDidToAHoldIsCounted() {
@@ -402,6 +439,40 @@ public class QuickSendTest {
         String log = LogBufferManager.buildExportText();
         assertEquals(log, 1, occurrences(log, "Quick send: the row opened"));
         assertEquals(log, 1, occurrences(log, "the row never opened"));
+    }
+
+    /**
+     * #1231: with the status bar hidden, Android starts a window that doesn't ask for the cutout below it,
+     * so the row was drawn lower than where Instagram looks for the finger. The popup asks each time it opens.
+     */
+    @Test
+    public void theRowsPopupReachesUnderTheCutoutEachTimeItOpens() {
+        Activity activity = Utils.getActivity();
+        PopupWindow popup = new PopupWindow(new FrameLayout(activity), -1, -1);
+        QuickSend.addSlots(popup, 4);
+        for (int opened = 0; opened < 2; opened++) {
+            popup.showAtLocation(activity.getWindow().getDecorView(), Gravity.NO_GRAVITY, 0, 0);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, cutoutMode(popup));
+            popup.dismiss();
+            shadowOf(Looper.getMainLooper()).idle();
+        }
+    }
+
+    /** Paused, the popup is Instagram's own. */
+    @Test
+    public void pausedTheRowsPopupIsLeftAlone() {
+        PauseForTests.pause(HushgramPause.Reason.SWITCH);
+        Activity activity = Utils.getActivity();
+        PopupWindow popup = new PopupWindow(new FrameLayout(activity), -1, -1);
+        QuickSend.addSlots(popup, 4);
+        popup.showAtLocation(activity.getWindow().getDecorView(), Gravity.NO_GRAVITY, 0, 0);
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT, cutoutMode(popup));
+    }
+
+    private static int cutoutMode(PopupWindow popup) {
+        return ((WindowManager.LayoutParams) popup.getContentView().getRootView().getLayoutParams()).layoutInDisplayCutoutMode;
     }
 
     /** What Diagnostics counted for the share sheet's family, or nothing. */

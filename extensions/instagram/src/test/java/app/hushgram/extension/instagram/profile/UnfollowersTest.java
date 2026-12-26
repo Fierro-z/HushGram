@@ -6,6 +6,7 @@ package app.hushgram.extension.instagram.profile;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -23,6 +24,7 @@ import java.io.File;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +33,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.BooleanSupplier;
 
+import app.hushgram.extension.instagram.settings.ClearedFiles;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.Utils;
@@ -86,7 +89,7 @@ public class UnfollowersTest {
     }
 
     private final List<Map<String, String>> kept = new ArrayList<>();
-    private final Unfollowers.Keeper keeper = (viewer, followers, when, generation) -> kept.add(followers);
+    private final Unfollowers.Keeper keeper = (viewer, followers, whole, when, generation) -> kept.add(followers);
     private Context context;
 
     @Before
@@ -225,6 +228,15 @@ public class UnfollowersTest {
         for (Runnable task : waiting) task.run();
         Utils.awaitBackgroundTasksForTests();
         assertEquals(400, Unfollowers.shown(context).checked);
+        assertTrue(Unfollowers.shown(context).left.isEmpty());
+
+        // One short list isn't proof (#1240): the same person missing an hour later is.
+        long later = 400 + Unfollowers.AGAIN_MS;
+        waiting.clear();
+        assertTrue(Unfollowers.seen(all.subList(0, 1_156), list, list, ON, Unfollowers.STORED, later));
+        for (Runnable task : waiting) task.run();
+        Utils.awaitBackgroundTasksForTests();
+        assertEquals(later, Unfollowers.shown(context).checked);
         assertEquals(1, Unfollowers.shown(context).left.size());
         assertEquals("id1156", Unfollowers.shown(context).left.get(0).id);
     }
@@ -257,24 +269,68 @@ public class UnfollowersTest {
     /**
      * #624: Instagram counted 550 followers but listed 548, and 547 once someone left with the count
      * still at 550, so no list was ever kept. The ones it never lists never show up as left, and
-     * someone who really leaves still does.
+     * someone who really leaves does once a second list an hour later misses them too (#1240).
      */
     @Test
-    public void aListThatNeverReachesTheCountIsStillKept() {
+    public void aListThatNeverReachesTheCountIsStillKept() throws Exception {
+        Settings.TRACK_UNFOLLOWERS.save(true);
         List<User> all = new ArrayList<>();
         for (int i = 0; i < 548; i++) all.add(new User("id" + i, "user" + i));
         FakeList list = new FakeList();
         list.count = 550;
-        Unfollowers.Keeper save = (viewer, followers, when, generation) -> Unfollowers.take(context, viewer, followers, when);
 
-        assertTrue(Unfollowers.seen(all, list, list, ON, save, 100));
+        assertTrue(Unfollowers.seen(all, list, list, ON, Unfollowers.STORED, 100));
+        Utils.awaitBackgroundTasksForTests();
         assertEquals(548, Unfollowers.shown(context).followers.size());
         assertEquals(100, Unfollowers.shown(context).checked);
         assertTrue(Unfollowers.shown(context).left.isEmpty());
 
-        assertTrue(Unfollowers.seen(all.subList(1, 548), list, list, ON, save, 200));
+        assertTrue(Unfollowers.seen(all.subList(1, 548), list, list, ON, Unfollowers.STORED, 200));
+        Utils.awaitBackgroundTasksForTests();
+        assertEquals(Collections.singletonMap("id0", 200L), Unfollowers.shown(context).missing);
+        assertTrue(Unfollowers.shown(context).left.isEmpty());
+
+        assertTrue(Unfollowers.seen(all.subList(1, 548), list, list, ON, Unfollowers.STORED, 200 + Unfollowers.AGAIN_MS));
+        Utils.awaitBackgroundTasksForTests();
         assertEquals(1, Unfollowers.shown(context).left.size());
         assertEquals("id0", Unfollowers.shown(context).left.get(0).id);
+        assertEquals(1, Unfollowers.history(context).size());
+    }
+
+    /**
+     * #1240: Instagram drops one of 583 rows with the count at 582, then puts the count back to 583 a few
+     * milliseconds later over the same rows. The second list is a short one, so it takes over from the queued
+     * one and the person missing waits for a second look.
+     */
+    @Test
+    public void theSameRowsUnderAHigherCountTakeOverFromTheWholeList() throws Exception {
+        Settings.TRACK_UNFOLLOWERS.save(true);
+        List<User> all = new ArrayList<>();
+        for (int i = 0; i < 583; i++) all.add(new User("id" + i, "user" + i));
+        List<User> short582 = all.subList(1, 583);
+        FakeList list = new FakeList();
+        list.count = 583;
+        assertTrue(Unfollowers.seen(all, list, list, ON, Unfollowers.STORED, 100));
+        Utils.awaitBackgroundTasksForTests();
+
+        List<Runnable> waiting = new ArrayList<>();
+        Unfollowers.later = (task, delay) -> waiting.add(task);
+        list.count = 582;
+        assertTrue(Unfollowers.seen(short582, list, list, ON, Unfollowers.STORED, 200));
+        list.count = 583;
+        assertTrue(Unfollowers.seen(short582, list, list, ON, Unfollowers.STORED, 203));
+        for (Runnable task : waiting) task.run();
+        Utils.awaitBackgroundTasksForTests();
+        assertEquals(Collections.singletonMap("id0", 203L), Unfollowers.shown(context).missing);
+        assertTrue(Unfollowers.shown(context).left.isEmpty());
+        assertTrue(Unfollowers.history(context).isEmpty());
+
+        waiting.clear();
+        assertTrue(Unfollowers.seen(short582, list, list, ON, Unfollowers.STORED, 203 + Unfollowers.AGAIN_MS));
+        for (Runnable task : waiting) task.run();
+        Utils.awaitBackgroundTasksForTests();
+        assertEquals(1, Unfollowers.shown(context).left.size());
+        assertEquals(1, Unfollowers.history(context).size());
     }
 
     @Test
@@ -301,7 +357,7 @@ public class UnfollowersTest {
         FakeList list = new FakeList();
         list.count = 2;
         assertFalse(Unfollowers.seen(users("ana", "bo"), list, list, ON,
-                (viewer, followers, when, generation) -> { throw new IllegalStateException("save refused"); }, 100));
+                (viewer, followers, whole, when, generation) -> { throw new IllegalStateException("save refused"); }, 100));
         assertTrue(seen(users("ana", "bo"), list));
         assertEquals(1, kept.size());
     }
@@ -326,7 +382,7 @@ public class UnfollowersTest {
     public void anOlderFailureCannotForgetANewerSnapshot() {
         FakeList list = new FakeList();
         list.count = 1;
-        assertFalse(Unfollowers.seen(users("ana"), list, list, ON, (viewer, followers, when, generation) -> {
+        assertFalse(Unfollowers.seen(users("ana"), list, list, ON, (viewer, followers, whole, when, generation) -> {
             assertTrue(seen(users("bo"), list));
             throw new IllegalStateException("older save refused");
         }, 100));
@@ -349,6 +405,44 @@ public class UnfollowersTest {
         assertEquals(200, record.checked);
         assertEquals(3, record.followers.size());
         assertTrue(record.left.isEmpty());
+    }
+
+    /** Undo on Clear unfollower list puts every kept list back; once it's dropped by a leave the clear is final. */
+    @Test
+    public void aClearKeptForUndoComesBackWholeOrGoesForGood() throws Exception {
+        Settings.TRACK_UNFOLLOWERS.save(true);
+        FakeList list = new FakeList();
+        list.count = 3;
+        assertTrue(Unfollowers.seen(users("ana", "bo", "cy"), list, list, ON, Unfollowers.STORED, 100));
+        Utils.awaitBackgroundTasksForTests();
+        list.count = 2;
+        assertTrue(Unfollowers.seen(users("ana", "bo"), list, list, ON, Unfollowers.STORED, 200));
+        Utils.awaitBackgroundTasksForTests();
+        Unfollowers.Record before = Unfollowers.shown(context);
+        assertEquals(1, before.left.size());
+        int logged = Unfollowers.history(context).size();
+        assertTrue(logged > 0);
+
+        ClearedFiles held = Unfollowers.clearForUndo(context);
+        assertNotNull(held);
+        assertEquals(0, Unfollowers.shown(context).checked);
+        assertFalse(Unfollowers.file(context, Unfollowers.hash(ME)).exists());
+        assertTrue(Unfollowers.putBack(context, held));
+        Unfollowers.Record back = Unfollowers.shown(context);
+        assertEquals(before.checked, back.checked);
+        assertEquals(before.followers, back.followers);
+        assertEquals(before.left.get(0).id, back.left.get(0).id);
+        assertEquals(logged, Unfollowers.history(context).size());
+        assertFalse("an Undo is used once", Unfollowers.putBack(context, held));
+
+        // Clear, then leave the page.
+        held = Unfollowers.clearForUndo(context);
+        assertNotNull(held);
+        held.drop();
+        assertFalse(Unfollowers.putBack(context, held));
+        assertEquals(0, Unfollowers.shown(context).checked);
+        assertTrue(Unfollowers.history(context).isEmpty());
+        assertFalse(Unfollowers.file(context, Unfollowers.hash(ME)).exists());
     }
 
     @Test
@@ -607,6 +701,55 @@ public class UnfollowersTest {
         assertEquals(200, record.checked);
         assertTrue(record.left.isEmpty());
         assertTrue(FollowerHistory.read(Unfollowers.historyFile(context, Unfollowers.hash(ME))).isEmpty());
+    }
+
+    /** Someone a short list left out is only listed as gone once a list an hour or more later misses them too (#1240). */
+    @Test
+    public void aShortListHasToMissSomeoneTwice() throws Exception {
+        long hour = Unfollowers.AGAIN_MS;
+        Map<String, String> all = followers("1", "ana", "2", "bo", "3", "cy");
+        Unfollowers.take(context, ME, all, 10);
+
+        Unfollowers.take(context, ME, followers("1", "ana", "3", "cy"), false, 20, 0);
+        Unfollowers.take(context, ME, followers("1", "ana", "3", "cy"), false, 30, 0);
+        Unfollowers.Record waiting = Unfollowers.read(Unfollowers.file(context, Unfollowers.hash(ME)));
+        assertEquals(all.keySet(), waiting.followers.keySet());
+        assertEquals(Collections.singletonMap("2", 20L), waiting.missing);
+        assertEquals(0, waiting.left.size());
+
+        // Bo is back and Cy is the one left out this time: nobody left, and Bo's wait starts over.
+        Unfollowers.take(context, ME, followers("1", "ana", "2", "bo"), false, 20 + hour, 0);
+        Unfollowers.take(context, ME, followers("1", "ana", "3", "cy"), false, 20 + 2 * hour, 0);
+        assertEquals(Collections.emptyList(), FollowerHistory.read(Unfollowers.historyFile(context, Unfollowers.hash(ME))));
+
+        Unfollowers.take(context, ME, followers("1", "ana", "3", "cy"), false, 20 + 3 * hour, 0);
+        Unfollowers.Record gone = Unfollowers.read(Unfollowers.file(context, Unfollowers.hash(ME)));
+        assertEquals(1, gone.left.size());
+        assertEquals("bo", gone.left.get(0).username);
+        assertEquals(Collections.emptyMap(), gone.missing);
+        assertEquals(1, FollowerHistory.read(Unfollowers.historyFile(context, Unfollowers.hash(ME))).size());
+
+        // A whole list needs no second look.
+        Unfollowers.take(context, ME, followers("1", "ana"), 30 + 3 * hour);
+        assertEquals(2, Unfollowers.read(Unfollowers.file(context, Unfollowers.hash(ME))).left.size());
+    }
+
+    /** The same short list counts again after an hour in one run, and says whether it was whole. */
+    @Test
+    public void theSameShortListIsTakenAgainAnHourLater() {
+        List<Boolean> wholes = new ArrayList<>();
+        Unfollowers.Keeper noting = (viewer, followers, whole, when, generation) -> wholes.add(whole);
+        FakeList list = new FakeList();
+        list.count = 50;
+        String[] names = new String[49];
+        Arrays.fill(names, "x");
+
+        assertTrue(Unfollowers.seen(users(names), new Object(), list, ON, noting, 1));
+        assertFalse(Unfollowers.seen(users(names), new Object(), list, ON, noting, Unfollowers.AGAIN_MS));
+        assertTrue(Unfollowers.seen(users(names), new Object(), list, ON, noting, 1 + Unfollowers.AGAIN_MS));
+        list.count = 49;
+        assertTrue(Unfollowers.seen(users(names), new Object(), list, ON, noting, 2 + 2 * Unfollowers.AGAIN_MS));
+        assertEquals(Arrays.asList(false, false, true), wholes);
     }
 
     /** Who left, came back and is new is logged when a list is kept, and Clear deletes the log. */

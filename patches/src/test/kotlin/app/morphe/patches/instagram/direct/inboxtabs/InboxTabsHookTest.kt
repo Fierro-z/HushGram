@@ -44,7 +44,7 @@ class InboxTabsHookTest {
     }
 
     /**
-     * On every build the flag is loaded ten times and each load feeds one read, one of them the gate
+     * On every build the flag is loaded twelve times and each load feeds one read, one of them the gate
      * your messages ask. Every one of those reads has its answer go through the hook right after its
      * move-result. The one read that takes an id loaded earlier stays unhooked, and can't run once
      * the hooked reads all say yes.
@@ -55,15 +55,15 @@ class InboxTabsHookTest {
             val label = "${build.parentFile.name}/${build.name}"
             val holders = holders(build)
             val loads = holders.sumOf { classDef -> classDef.methods.sumOf { method -> method.code().count { it.isFlag() } } }
-            assertEquals("$label: loads of the flag", 10, loads)
+            assertEquals("$label: loads of the flag", 12, loads)
             val context = PatchContexts.of(holders)
-            val reads = context.findInboxTabs()
+            val reads = findInboxTabs()
             assertEquals("$label: one read for each load", loads, reads.size)
-            context.inboxTabs()
+            inboxTabs()
 
             val calls = context.flagCalls(holders)
             val answered = calls.filter { it.hooked }
-            assertEquals("$label: reads answered", 10, answered.size)
+            assertEquals("$label: reads answered", 12, answered.size)
             assertEquals("$label: each answered read is one the finder found", reads.map { "${it.type}->${it.name}" }.sorted(),
                 answered.map { "${it.type}->${it.method.name}" }.sorted())
             val again = calls.filterNot { it.hooked }
@@ -91,13 +91,13 @@ class InboxTabsHookTest {
                     method.parameterTypes.map(CharSequence::toString) == listOf(USER_SESSION) && method.returnsTheFlag()
             }
         }
-        val thrown = assertThrows(PatchException::class.java) { PatchContexts.of(holders - gate).findInboxTabs() }
-        assertTrue(thrown.message.orEmpty(), "expected one static (UserSession)Z" in thrown.message.orEmpty())
+        val thrown = assertThrows(PatchException::class.java) { PatchContexts.of(holders - gate).let { _ -> findInboxTabs() } }
+        assertTrue(thrown.message.orEmpty(), "expected one class with a static (UserSession)Z" in thrown.message.orEmpty())
     }
 
     @Test
     fun noReadFailsThePatch() {
-        assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).findInboxTabs() }
+        assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).let { _ -> findInboxTabs() } }
     }
 
     /** A boolean read of the flag in a patched method: where its call is and whether the hook follows it. */

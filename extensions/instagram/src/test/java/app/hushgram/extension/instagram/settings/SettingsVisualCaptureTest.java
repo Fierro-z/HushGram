@@ -87,7 +87,7 @@ public class SettingsVisualCaptureTest {
     /** Deterministic development preview metadata. These fixtures never represent an installed build. */
     @Implements(value = Utils.class, isInAndroidSdk = false)
     public static class CaptureMetadata {
-        @Implementation public static String getPatchesReleaseVersion() { return "0.0.26"; }
+        @Implementation public static String getPatchesReleaseVersion() { return "0.0.27"; }
         @Implementation public static String getAppVersionName() { return "453.0.0.57.79"; }
         @Implementation public static long getAppVersionCode() { return 385914557L; }
         @Implementation public static String getSourceBuildIdentity() { return "Development preview"; }
@@ -877,12 +877,13 @@ public class SettingsVisualCaptureTest {
         List<View> copies = new ArrayList<>();
         collectButtons(rows, copies);
         // A known username, a caption with no hashtags and a photo, Select text off: Copy username,
-        // Copy caption, Translate caption, Open with and Read text with Lens, in the post's language
-        // (PostInfo.copies).
+        // Copy caption, Translate caption, Open with, Share to WhatsApp status (#1111) and Read text with
+        // Lens, in the post's language (PostInfo.copies).
         Context language = details.getContext();
         List<String> wanted = java.util.Arrays.asList(L10n.t(language, "Copy username"),
                 L10n.t(language, "Copy caption"), L10n.t(language, "Translate caption"),
-                L10n.t(language, "Open with"), L10n.t(language, "Read text with Lens"));
+                L10n.t(language, "Open with"), L10n.t(language, "Share to WhatsApp status"),
+                L10n.t(language, "Read text with Lens"));
         List<String> shown = new ArrayList<>();
         for (View action : copies) shown.add(String.valueOf(((TextView) action).getText()));
         assertEquals("Known username, caption and photo keep their copy, translate and open rows", wanted, shown);

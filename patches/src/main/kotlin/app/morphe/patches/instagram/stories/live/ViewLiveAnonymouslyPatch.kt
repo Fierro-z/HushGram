@@ -5,11 +5,12 @@
 package app.morphe.patches.instagram.stories.live
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.mutableClassDefByOrNull
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -46,12 +47,13 @@ internal const val BIND_LIVE_SEEN_BUTTON = "$LIVE_SEEN_BUTTON->bind(Landroid/vie
 
 /**
  * The live header's three-dot menu and close button (`id/iglive_header_options` and
- * `id/iglive_header_close`) on 459, the same in all three of its builds (aapt2; 458 had 0x7f0b1f7f and 0x7f0b1f77,
+ * `id/iglive_header_close`) on 460, the same in all three of its builds (aapt2; 459 had 0x7f0b1f83 and 0x7f0b1f7a,
+ * 458 0x7f0b1f7f and 0x7f0b1f77,
  * every 456 and 457 build 0x7f0b1f6c and 0x7f0b1f64, 455 0x7f0b1f77 and 0x7f0b1f6f, 454 0x7f0b1f45 and 0x7f0b1f3d).
  * The live viewer's header holds both; the host's own header has only the close button.
  */
-internal const val LIVE_HEADER_OPTIONS = 0x7f0b1f83
-internal const val LIVE_HEADER_CLOSE = 0x7f0b1f7a
+internal const val LIVE_HEADER_OPTIONS = 0x7f0b1f8c
+internal const val LIVE_HEADER_CLOSE = 0x7f0b1f83
 internal const val VIEW = "Landroid/view/View;"
 
 /**
@@ -63,22 +65,24 @@ internal const val LIVE_HEARTBEAT_MANAGER = "Lcom/instagram/video/live/mvvm/mode
 /** What a viewer's or guest's heartbeat adds to its request, which the host's doesn't. */
 internal const val LIVE_WITH_ELIGIBILITY = "live_with_eligibility"
 
-/** (tick, role, broadcast id, continuation): how the viewer's and guest's heartbeat is asked for. */
-internal const val INTEGER = "Ljava/lang/Integer;"
+/** (tick, role, broadcast id, continuation): how the viewer's and guest's heartbeat is asked for, the role an enum. */
+private const val ENUM = "Ljava/lang/Enum;"
 internal const val STRING = "Ljava/lang/String;"
 internal const val OBJECT = "Ljava/lang/Object;"
 
 /**
  * The heartbeat a viewer or guest sends: the one instance (tick, role, broadcast id, continuation)
  * method answering an Object and loading [LIVE_WITH_ELIGIBILITY], held or from 457 asked of a Redex
- * string pool (`LX/0Ahq;->A00` on 386314341). Fails when there isn't exactly one.
+ * string pool (`LX/0Ahq;->A00` on 386314341). The role was an Integer up to 459; 460 keeps its enum of
+ * viewer and guest (`0MG8` on 386614099) and the class's name, `IgLiveHeartbeatApi`. Fails when there
+ * isn't exactly one.
  */
-internal fun BytecodePatchContext.findHeartbeatRequest(): Method {
+internal fun findHeartbeatRequest(): Method {
     val found = classesLoadingString(LIVE_WITH_ELIGIBILITY).flatMap { classDef ->
         classDef.methods.filter { method ->
             val parameters = method.parameterTypes.map(CharSequence::toString)
             !AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == OBJECT && parameters.size == 4 &&
-                parameters[1] == INTEGER && parameters[2] == STRING && loadsString(method, LIVE_WITH_ELIGIBILITY)
+                parameters[2] == STRING && classDefByOrNull(parameters[1])?.superclass == ENUM && loadsString(method, LIVE_WITH_ELIGIBILITY)
         }
     }
     return found.singleOrNull() ?: refuse(
@@ -88,7 +92,7 @@ internal fun BytecodePatchContext.findHeartbeatRequest(): Method {
 }
 
 @Suppress("unused")
-val viewLiveAnonymouslyPatch = bytecodePatch(
+val viewLiveAnonymouslyPatch = patch(
     name = "View live anonymously",
     description = "Keeps you off the viewer list of the lives you watch, so the host isn't told you're there. " +
         "Your own lives still count their viewers. An optional eye button at the top of a live puts you on that " +
@@ -128,7 +132,7 @@ private fun MutableMethod.code() = implementation!!.instructions.toList()
  * isn't something a jump lands on, a local is free in front of it, and the tick has one place that
  * returns its plain result, a singleton loaded right before it's returned, for the hook to jump to.
  */
-internal fun BytecodePatchContext.findViewerHeartbeat(): ViewerHeartbeatSite {
+internal fun findViewerHeartbeat(): ViewerHeartbeatSite {
     val heartbeat = findHeartbeatRequest()
     val manager = mutableClassDefByOrNull(LIVE_HEARTBEAT_MANAGER) ?: refuse("$LIVE_HEARTBEAT_MANAGER is missing")
     fun MethodReference.isHeartbeat() = definingClass == heartbeat.definingClass && name == heartbeat.name &&
@@ -167,7 +171,7 @@ private fun broadcastRegister(call: Instruction): Int = when (call) {
  * both the header's three-dot menu and its close button, with one plain return, and the root view
  * still in its parameter register there.
  */
-internal fun BytecodePatchContext.findLiveHeader(): LiveHeaderSite {
+internal fun findLiveHeader(): LiveHeaderSite {
     val holders = classesLoading(LIVE_HEADER_OPTIONS.toLong()).flatMap { classDef ->
         classDef.methods.filter { method ->
             method.name == "<init>" && method.parameterTypes.firstOrNull()?.toString() == VIEW && method.implementation != null &&
@@ -189,7 +193,7 @@ internal fun BytecodePatchContext.findLiveHeader(): LiveHeaderSite {
 
 /** While the switch is on, the tick returns as if the heartbeat were done, before it's asked for, unless the live is marked. */
 internal fun holdViewerHeartbeat(site: ViewerHeartbeatSite) {
-    site.tick.addInstructionsWithLabels(
+    site.tick.addInstructions(
         site.call,
         """
             invoke-static/range { v${site.broadcast} .. v${site.broadcast} }, $HOLD_LIVE_HEARTBEAT

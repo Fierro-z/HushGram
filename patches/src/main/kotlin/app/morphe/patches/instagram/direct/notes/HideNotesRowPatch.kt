@@ -6,9 +6,11 @@ package app.morphe.patches.instagram.direct.notes
 
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patches.instagram.metaai.INBOX_SECTION_MARKER
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -63,9 +65,11 @@ internal const val MAP_SHOWN = "$NOTES_ROW->mapShown(I)I"
 /**
  * The Compose trace key of the method turning your notes into the row's items, the one place the Map
  * bubble is added (toNotesTrayUiState in NotesTrayComposeItem.kt, `LX/0P93;->A01` on 386214574). 456
- * dropped the trace names this patch knew both methods by; their keys are the ones 455 had.
+ * dropped the trace names this patch knew both methods by; their keys are the ones 455 had. 460 took one
+ * of the method's five booleans away, which gave it a new key: `LX/0G5f;->A02` on 386614099 loads it where
+ * 459's `LX/0NJ1;->A02` loaded 0xc1b4a3f7, and it's the one place making the bubble's item.
  */
-internal const val NOTES_TRAY_KEY = 0xc1b4a3f7.toInt()
+internal const val NOTES_TRAY_KEY = 0xd0016879.toInt()
 
 /** The Compose trace key of the Map bubble's own content (NotesFriendMapPogContent), which takes the bubble's item. */
 internal const val NOTES_MAP_KEY = 0x12e38b54
@@ -82,7 +86,7 @@ internal const val NOTES_MAP_ROW = "FriendMapEntryPoint"
  * bubble, change. Notes are still fetched, and a note on a profile picture or in a chat still shows.
  */
 @Suppress("unused")
-val hideNotesRowPatch = bytecodePatch(
+val hideNotesRowPatch = patch(
     name = "Hide the notes row",
     description = "Takes the row of notes, and the Map bubble in it, off the top of your messages. Your chats " +
         "stay. A second switch takes only the Map bubble, and a third skips Instagram's introduction to the map. " +
@@ -139,7 +143,7 @@ internal class NotesSectionsSite(
  * the set a copy in that register. Every other patch that drops an inbox section finds it the same
  * way, refusing under its own [patch] name.
  */
-internal fun BytecodePatchContext.findNotesSections(patch: String = PATCH): NotesSectionsSite {
+internal fun findNotesSections(patch: String = PATCH): NotesSectionsSite {
     fun refuse(detail: String): Nothing = throw PatchException("$patch: $detail")
 
     val inboxDiff = uniqueMethod(patch, "inbox generator holding \"$INBOX_DIFF\"", InboxDiffFingerprint)
@@ -197,7 +201,7 @@ internal fun BytecodePatchContext.findNotesSections(patch: String = PATCH): Note
 }
 
 /** The indexes in [method] that construct an object from an array of an enum naming [NOTES_SECTION]. */
-private fun BytecodePatchContext.setConstructions(method: Method): List<Int> {
+private fun setConstructions(method: Method): List<Int> {
     val code = method.instructions()
     return code.indices.filter { at ->
         val made = code[at].constructorCalled() ?: return@filter false
@@ -207,7 +211,7 @@ private fun BytecodePatchContext.setConstructions(method: Method): List<Int> {
 }
 
 /** Whether [enum] is an enum whose setup names [NOTES_SECTION] exactly once. */
-private fun BytecodePatchContext.namesNotes(enum: String): Boolean {
+private fun namesNotes(enum: String): Boolean {
     val classDef = classDefByOrNull(enum) ?: return false
     if (classDef.superclass != "Ljava/lang/Enum;") return false
     val setup = classDef.methods.singleOrNull { it.name == "<clinit>" } ?: return false
@@ -215,7 +219,7 @@ private fun BytecodePatchContext.namesNotes(enum: String): Boolean {
 }
 
 /** Hands the sections to [KEEP_SECTIONS], see [askForSections]. */
-internal fun BytecodePatchContext.hideNotesRow(site: NotesSectionsSite) = askForSections(site, KEEP_SECTIONS)
+internal fun hideNotesRow(site: NotesSectionsSite) = askForSections(site, KEEP_SECTIONS)
 
 /**
  * Hands the sections to [hook], a static `([Ljava/lang/Object;)[Ljava/lang/Object;` method, right
@@ -224,7 +228,7 @@ internal fun BytecodePatchContext.hideNotesRow(site: NotesSectionsSite) = askFor
  * the same site afterwards lands between the first one and the construction, so both run, whichever
  * goes in first.
  */
-internal fun BytecodePatchContext.askForSections(site: NotesSectionsSite, hook: String) {
+internal fun askForSections(site: NotesSectionsSite, hook: String) {
     val diff = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -255,7 +259,7 @@ internal class NotesMapSite(
  * alone leaves the bubble on the other's phones. All of them read the same field of the same data:
  * the composables' list ([findNotesMap]), the views' list, and the first-run tip pointing at the bubble.
  */
-internal fun BytecodePatchContext.findNotesMapSites(): List<NotesMapSite> {
+internal fun findNotesMapSites(): List<NotesMapSite> {
     val composed = findNotesMap()
     return listOf(composed, findNotesMapRow(composed.answer), findNotesMapTip(composed.answer))
 }
@@ -268,7 +272,7 @@ internal fun BytecodePatchContext.findNotesMapSites(): List<NotesMapSite> {
  * after by a branch landing past the item's add, with nothing jumping onto that test and nothing
  * after it reading the answer, since the hook hands the test an int.
  */
-internal fun BytecodePatchContext.findNotesMap(): NotesMapSite {
+internal fun findNotesMap(): NotesMapSite {
     fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
     fun loading(key: Int) = classesLoading(key.toLong()).flatMap { it.methods }.filter { it.loadsKey(key) }
 
@@ -311,7 +315,7 @@ internal fun BytecodePatchContext.findNotesMap(): NotesMapSite {
 }
 
 /** The views' list: the one method reading [answer] that also loads [NOTES_MAP_ROW], whose test skips that load. */
-private fun BytecodePatchContext.findNotesMapRow(answer: FieldReference): NotesMapSite {
+private fun findNotesMapRow(answer: FieldReference): NotesMapSite {
     val reads = readsOf(answer).filter { (method, _) -> loadsString(method, NOTES_MAP_ROW) }
     val (method, read) = reads.singleOrNull() ?: throw PatchException(
         "$PATCH: expected one method reading ${answer.name} and loading \"$NOTES_MAP_ROW\", found ${reads.size}",
@@ -324,7 +328,7 @@ private fun BytecodePatchContext.findNotesMapRow(answer: FieldReference): NotesM
 }
 
 /** The first-run tip: the one read of [answer] compared with yes, not no, whose match keeps that data in a new object. */
-private fun BytecodePatchContext.findNotesMapTip(answer: FieldReference): NotesMapSite {
+private fun findNotesMapTip(answer: FieldReference): NotesMapSite {
     val reads = readsOf(answer).filter { (method, read) -> method.instructions().getOrNull(read + 1)?.opcode == Opcode.IF_NE }
     val (method, read) = reads.singleOrNull() ?: throw PatchException(
         "$PATCH: expected one method comparing ${answer.name} with yes, found ${reads.size}",
@@ -339,7 +343,7 @@ private fun BytecodePatchContext.findNotesMapTip(answer: FieldReference): NotesM
 }
 
 /** Every read of [answer] outside its own class, as the method and the instruction's index. */
-private fun BytecodePatchContext.readsOf(answer: FieldReference): List<Pair<Method, Int>> =
+private fun readsOf(answer: FieldReference): List<Pair<Method, Int>> =
     classesAccessing(answer.definingClass, answer.name, Opcode.IGET_BOOLEAN)
         .filter { it.type != answer.definingClass }
         .flatMap { it.methods }
@@ -365,7 +369,7 @@ private fun notesMapSite(method: Method, read: Int, opcode: Opcode, answer: Fiel
 }
 
 /** Hands the answer to [MAP_SHOWN] right before [site] tests it. */
-internal fun BytecodePatchContext.hideNotesMap(site: NotesMapSite) {
+internal fun hideNotesMap(site: NotesMapSite) {
     val builder = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -401,7 +405,7 @@ internal class MapIntroCountRead(val type: String, val name: String, val paramet
  * a lambda, `LX/0TrI;->invoke`), so it's left alone and the hook's answer is never written back. Any other
  * use, no read at all, or other than one such preference stops the patch before anything changes.
  */
-internal fun BytecodePatchContext.findMapIntroCount(): List<MapIntroCountRead> {
+internal fun findMapIntroCount(): List<MapIntroCountRead> {
     fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
     val preferences = classesLoadingString(MAP_INTRO_COUNT).flatMap { holder ->
         holder.methods.filter { it.name == "<clinit>" && loadsString(it, MAP_INTRO_COUNT) }.mapNotNull { mapIntroPreference(it) }
@@ -423,7 +427,7 @@ internal fun BytecodePatchContext.findMapIntroCount(): List<MapIntroCountRead> {
 }
 
 /** The field [setup] puts the preference named [MAP_INTRO_COUNT] in: the first static field of its own class it sets after loading the name. */
-private fun BytecodePatchContext.mapIntroPreference(setup: Method): FieldReference? {
+private fun mapIntroPreference(setup: Method): FieldReference? {
     val code = setup.instructions()
     val named = code.indices.firstOrNull { stringLoadedAt(code, it) == MAP_INTRO_COUNT } ?: return null
     return (named + 1 until code.size).firstNotNullOfOrNull { at ->
@@ -492,7 +496,7 @@ private const val OBJECT = "Ljava/lang/Object;"
 private const val NUMBER = "Ljava/lang/Number;"
 
 /** Hands the count to [MAP_INTRO_SHOWN] right after each of [reads] puts it in its register, and uses the answer in its place. */
-internal fun BytecodePatchContext.skipMapIntro(reads: List<MapIntroCountRead>) {
+internal fun skipMapIntro(reads: List<MapIntroCountRead>) {
     for (here in reads.groupBy { Triple(it.type, it.name, it.parameters) }.values) {
         val first = here.first()
         val reader = mutableClassDefBy(first.type).methods.single {

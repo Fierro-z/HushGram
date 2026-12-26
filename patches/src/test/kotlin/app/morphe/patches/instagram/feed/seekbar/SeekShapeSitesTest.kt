@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.feed.seekbar
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.instagram.misc.extension.PatchLogCapture
@@ -63,10 +63,10 @@ class SeekShapeSitesTest {
     fun aSecondRunLeavesTheHooksAlone() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val context = PatchContexts.of(classes(bundle))
-        context.hookStoryBarShape(context.findStoryBarShape()!!)
-        context.hookChatVideoShape(context.findChatVideoShape()!!)
-        assertNull(context.findStoryBarShape())
-        assertNull(context.findChatVideoShape())
+        hookStoryBarShape(findStoryBarShape()!!)
+        hookChatVideoShape(findChatVideoShape()!!)
+        assertNull(findStoryBarShape())
+        assertNull(findChatVideoShape())
     }
 
     /** A build without the bar or without the viewer goes in without that one and keeps the other. */
@@ -75,27 +75,27 @@ class SeekShapeSitesTest {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val all = classes(bundle)
         val noBar = PatchContexts.of(all.filter { it.type != SEGMENTED_PROGRESS_BAR })
-        assertNull(noBar.findStoryBarShape())
-        assertNotNull("the viewer is still found without the bar", noBar.findChatVideoShape())
-        val viewer = PatchContexts.of(all).findChatVideoShape()!!.method.definingClass
+        assertNull(findStoryBarShape())
+        assertNotNull("the viewer is still found without the bar", findChatVideoShape())
+        val viewer = PatchContexts.of(all).let { _ -> findChatVideoShape() }!!.method.definingClass
         val noViewer = PatchContexts.of(all.filter { it.type != viewer })
-        assertNull(noViewer.findChatVideoShape())
-        assertNotNull("the bar is still found without the viewer", noViewer.findStoryBarShape())
+        assertNull(findChatVideoShape())
+        assertNotNull("the bar is still found without the viewer", findStoryBarShape())
     }
 
     private fun hooks(bundle: File, label: String) {
         val classes = classes(bundle)
         val context = PatchContexts.of(classes)
-        val story = context.findStoryBarShape() ?: throw AssertionError("$label: no story progress bar sites")
-        val chat = context.findChatVideoShape() ?: throw AssertionError("$label: no chat video seek bar")
-        context.hookStoryBarShape(story)
-        context.hookChatVideoShape(chat)
+        val story = findStoryBarShape() ?: throw AssertionError("$label: no story progress bar sites")
+        val chat = findChatVideoShape() ?: throw AssertionError("$label: no chat video seek bar")
+        hookStoryBarShape(story)
+        hookChatVideoShape(chat)
 
         val stock = classes.single { it.type == SEGMENTED_PROGRESS_BAR }
         val patched = context.mutableClassDefBy(SEGMENTED_PROGRESS_BAR)
         val draws = stock.methods.associate { it.name to it.code().count { i -> i.called() == DRAW_ROUND_RECT } }.filterValues { it > 0 }
         assertTrue("$label: the bar draws a rounded rectangle", draws.values.sum() > 0)
-        if (label.contains("386513489")) {
+        if (label.contains("386614099")) {
             assertEquals("$label: the bar's rounded rectangles", mapOf("onDraw" to 4, "A0A" to 3, "A0B" to 2, "A00" to 1), draws)
         }
         for (method in stock.methods) {
@@ -133,7 +133,7 @@ class SeekShapeSitesTest {
         assertEquals("$label: right after it keeps its seek bar", CHAT_VIDEO_HOOK, hooked[kept + 1].called())
         assertEquals("$label: the seek bar it kept", listOf((viewer[kept] as TwoRegisterInstruction).registerA), hooked[kept + 1].registers())
         assertEquals("$label: and nothing else moves", viewer[kept + 1].opcode, hooked[kept + 2].opcode)
-        if (label.contains("386513489")) assertEquals("$label: the chat media viewer", "LX/0dKj;", chat.method.definingClass)
+        if (label.contains("386614099")) assertEquals("$label: the chat media viewer", "LX/0ZJO;", chat.method.definingClass)
     }
 
     /**
@@ -144,9 +144,9 @@ class SeekShapeSitesTest {
     fun aBranchOntoAReturnRunsTheEndCall() {
         val stock = bar(writesCanvas = false)
         val context = PatchContexts.of(listOf(stock))
-        val sites = context.findStoryBarShape()!!
+        val sites = findStoryBarShape()!!
         assertTrue(sites.ends)
-        context.hookStoryBarShape(sites)
+        hookStoryBarShape(sites)
         val onDraw = context.mutableClassDefBy(SEGMENTED_PROGRESS_BAR).methods.single()
         endsBeforeEachReturn(stock.methods.single(), onDraw, "synthetic")
         assertEquals(1, onDraw.code().count { it.called() == STORY_SEGMENT_HOOK })
@@ -156,10 +156,10 @@ class SeekShapeSitesTest {
     @Test
     fun anOnDrawWritingOverItsCanvasGoesInWithoutTheEndCall() {
         val context = PatchContexts.of(listOf(bar(writesCanvas = true)))
-        val warnings = PatchLogCapture.warnings {
-            val sites = context.findStoryBarShape()!!
+        val warnings = PatchLogCapture.notes {
+            val sites = findStoryBarShape()!!
             assertTrue("the end call was going in", !sites.ends)
-            context.hookStoryBarShape(sites)
+            hookStoryBarShape(sites)
         }
         assertEquals("$warnings", 1, warnings.size)
         assertTrue(warnings.single(), warnings.single().contains("writes over its canvas"))
@@ -187,7 +187,7 @@ class SeekShapeSitesTest {
             assertEquals("$label: right before a return", Opcode.RETURN_VOID, all[at + 1].opcode)
             assertTrue("$label: nothing jumps past the call onto its return", at + 1 !in targets)
         }
-        if (label.contains("386513489") || label == "synthetic") {
+        if (label.contains("386614099") || label == "synthetic") {
             val stockCode = stock.implementation!!.instructions.toList()
             assertTrue("$label: a branch lands on a return", stock.jumpTargets().any { stockCode[it].opcode == Opcode.RETURN_VOID })
             assertTrue("$label: and on the call now", ends.any { it in targets })
@@ -215,7 +215,7 @@ class SeekShapeSitesTest {
                 AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, null, null, ImmutableMethodImplementation(5, emptyList(), null, null),
             ),
         )
-        method.addInstructionsWithLabels(0, body)
+        method.addInstructions(0, body)
         return ImmutableClassDef(
             SEGMENTED_PROGRESS_BAR, AccessFlags.PUBLIC.value, "Landroid/view/View;", null, null, null, null, listOf(ImmutableMethod.of(method)),
         )

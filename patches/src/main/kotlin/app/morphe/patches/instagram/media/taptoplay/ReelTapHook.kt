@@ -4,9 +4,11 @@
  */
 package app.morphe.patches.instagram.media.taptoplay
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
-import app.morphe.patcher.patch.BytecodePatchContext
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.media.PlayerStep
 import app.morphe.patches.instagram.media.receiverPath
@@ -57,8 +59,11 @@ internal const val REELS_PLAYER_PAUSE = "ClipsVideoPlayerController.pauseCurrent
 /** What the Reels tap loads first thing on its pause path. */
 internal const val CLIPS_PAUSE = "clips_pause"
 
+/** The reason the Reels tap pauses with. 460 dropped the tap's own log, [CLIPS_PAUSE] with it, and kept this. */
+internal const val SINGLE_TAP_PAUSED = "single_tap_paused"
+
 /** The Reels controller's pause: the one method loading [REELS_PLAYER_PAUSE]. [refuse] stops the patch. */
-internal fun BytecodePatchContext.reelsPlayerPause(refuse: (String) -> Nothing): Method {
+internal fun reelsPlayerPause(refuse: (String) -> Nothing): Method {
     val pauses = classesLoadingString(REELS_PLAYER_PAUSE).sortedBy { it.type }.flatMap { it.methods }
         .filter { loadsString(it, REELS_PLAYER_PAUSE) }
     return pauses.singleOrNull() ?: refuse("expected one method loading \"$REELS_PLAYER_PAUSE\", found ${pauses.size}")
@@ -66,16 +71,23 @@ internal fun BytecodePatchContext.reelsPlayerPause(refuse: (String) -> Nothing):
 
 /**
  * The Reels tap (PauseAndMuteNavigator's togglePause): the one method that loads [CLIPS_PAUSE] and
- * also pauses through the controller's [pause]. Instagram 456 dropped the tap's purge marker.
+ * also pauses through the controller's [pause]. Instagram 456 dropped the tap's purge marker, and 460
+ * its log: there it is the one instance method answering nothing that loads [SINGLE_TAP_PAUSED] and
+ * pauses that way (0Cly.A01 on 386614099, 459's 0BbG.A01; 0Dyt.A01 on 386614098, 0DDM.A01 on
+ * 386614100). The others loading it are the controller's own pause, the players it pauses, and a
+ * lambda answering an object.
  */
-internal fun BytecodePatchContext.reelsTap(pause: Method, refuse: (String) -> Nothing): Method {
+internal fun reelsTap(pause: Method, refuse: (String) -> Nothing): Method {
     val pauseParameters = pause.parameterTypes.map(Any::toString)
-    val taps = classesLoadingString(CLIPS_PAUSE).sortedBy { it.type }.flatMap { it.methods }.filter { method ->
-        loadsString(method, CLIPS_PAUSE) && method.code().any { instruction ->
+    fun loading(value: String) = classesLoadingString(value).sortedBy { it.type }.flatMap { it.methods }.filter { method ->
+        loadsString(method, value) && method.code().any { instruction ->
             instruction.methodReference()?.let {
                 it.definingClass == pause.definingClass && it.name == pause.name && it.parameterTypes.map(Any::toString) == pauseParameters
             } == true
         }
+    }
+    val taps = loading(CLIPS_PAUSE).ifEmpty {
+        loading(SINGLE_TAP_PAUSED).filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType == "V" }
     }
     return taps.singleOrNull()
         ?: refuse("expected one method loading \"$CLIPS_PAUSE\" and pausing through ${pause.definingClass}->${pause.name}, found ${taps.size}")
@@ -86,11 +98,29 @@ internal fun BytecodePatchContext.reelsTap(pause: Method, refuse: (String) -> No
  * A const-string is both. 456.1's Redex asks a static string pool for it instead, so the load is the
  * pool's number, the call and its move-result, and a branch to the pause path lands on the number.
  */
-internal fun BytecodePatchContext.clipsPauseLoad(code: List<Instruction>): IntRange? {
+internal fun clipsPauseLoad(code: List<Instruction>): IntRange? {
     val at = code.indices.filter { stringLoadedAt(code, it) == CLIPS_PAUSE }.singleOrNull() ?: return null
     if (code[at].opcode == Opcode.CONST_STRING || code[at].opcode == Opcode.CONST_STRING_JUMBO) return at..at
     if (code.getOrNull(at + 1)?.opcode != Opcode.MOVE_RESULT_OBJECT) return null
     return (at - 1)..(at + 1)
+}
+
+/**
+ * Where the [tap]'s pause path starts, for a hook to go in right after: its load of [CLIPS_PAUSE]
+ * ([clipsPauseLoad]) or, on 460, which logs nothing there, the static it reads first, right after
+ * the way to its resume, the one call of its own `(ZJ)V`, has returned.
+ */
+internal fun pausePathStart(tap: Method): IntRange? {
+    val code = tap.code()
+    clipsPauseLoad(code)?.let { return it }
+    val resumed = code.indices.filter { at ->
+        code[at].methodReference()?.let {
+            it.definingClass == tap.definingClass && it.returnType == "V" && it.parameterTypes.map(Any::toString) == listOf("Z", "J")
+        } == true
+    }.singleOrNull() ?: return null
+    val start = resumed + 2
+    if (code.getOrNull(resumed + 1)?.opcode != Opcode.RETURN_VOID || code.getOrNull(start)?.opcode != Opcode.SGET_OBJECT) return null
+    return start..start
 }
 
 /** The constant names of IgVideoPlayerImpl's state enum, which Instagram's build keeps. */
@@ -134,12 +164,12 @@ internal class ReelTap(
  * parameters: the build compiles a stub's `return NOT_PATCHED` into its parameter's register, so it
  * has no local to lend.
  */
-internal fun BytecodePatchContext.hookReelTap(found: ReelTap) {
+internal fun hookReelTap(found: ReelTap) {
     val extension = mutableClassDefBy(REEL_STATE_READER)
     fun stub(name: String): MutableMethod = extension.methods.single { it.isStub(name, REEL_STUBS.toMap().getValue(name)) }
 
     // The stubs first: the tap calls into the extension only once everything it asks is in place.
-    stub("controllerOf").addInstructionsWithLabels(
+    stub("controllerOf").addInstructions(
         0,
         """
             check-cast p0, ${found.tap.definingClass}
@@ -149,7 +179,7 @@ internal fun BytecodePatchContext.hookReelTap(found: ReelTap) {
             return-object p0
         """,
     )
-    stub("holderOf").addInstructionsWithLabels(
+    stub("holderOf").addInstructions(
         0,
         """
             check-cast p0, ${found.controller}
@@ -158,7 +188,7 @@ internal fun BytecodePatchContext.hookReelTap(found: ReelTap) {
             return-object p0
         """,
     )
-    stub("playersOf").addInstructionsWithLabels(
+    stub("playersOf").addInstructions(
         0,
         """
             check-cast p0, ${found.controller}
@@ -167,7 +197,7 @@ internal fun BytecodePatchContext.hookReelTap(found: ReelTap) {
         """,
     )
     val invoke = if (found.playerForIsInterface) "invoke-interface" else "invoke-virtual"
-    stub("playerFor").addInstructionsWithLabels(
+    stub("playerFor").addInstructions(
         0,
         """
             check-cast p0, ${found.players.type}
@@ -179,7 +209,7 @@ internal fun BytecodePatchContext.hookReelTap(found: ReelTap) {
     )
     val stateCast = if (found.statePath.firstOrNull()?.type != null) "" else "check-cast p0, ${found.player}\n"
     val stateInvoke = if (found.stateIsInterface) "invoke-interface" else "invoke-virtual"
-    stub("stateOf").addInstructionsWithLabels(
+    stub("stateOf").addInstructions(
         0,
         """
             $stateCast${found.statePath.walk("p0", ":none")}$stateInvoke { p0 }, ${found.state}
@@ -199,14 +229,14 @@ internal fun BytecodePatchContext.hookReelTap(found: ReelTap) {
 
 /**
  * The Reels tap ([reelsTap]), and the ClipsVideoPlayerController whose pause loads
- * [REELS_PLAYER_PAUSE] ([reelsPlayerPause]). The tap must branch to its [CLIPS_PAUSE] path on one
+ * [REELS_PLAYER_PAUSE] ([reelsPlayerPause]). The tap must branch to its pause path ([pausePathStart]) on one
  * register that holds only a boolean before it, since the extension reads that register as the
  * tap's yes or no, and reach the controller through one Function0 field of its own; the
  * controller's pause must get its player from one field, for the holder its no-argument accessor
  * also returns; and that player must be an interface with one method returning the state enum,
  * or, from 457, the controller must ask that state of what the player holds one way.
  */
-internal fun BytecodePatchContext.findReelTap(): ReelTap {
+internal fun findReelTap(): ReelTap {
     fun refuse(detail: String): Nothing = throw PatchException("$PATCH: the Reels tap: $detail")
     val pause = reelsPlayerPause(::refuse)
     val tap = reelsTap(pause, ::refuse)
@@ -217,7 +247,7 @@ internal fun BytecodePatchContext.findReelTap(): ReelTap {
     }
 
     val code = tap.code()
-    val pausePath = clipsPauseLoad(code)?.first
+    val pausePath = pausePathStart(tap)?.first
         ?: refuse("${tap.definingClass}->${tap.name} doesn't load \"$CLIPS_PAUSE\" once")
     val branches = code.indices.filter { code[it].opcode == Opcode.IF_EQZ && code.target(it) == pausePath }
     val branch = branches.singleOrNull() ?: refuse("expected one branch to the pause path, found ${branches.size}")
@@ -335,7 +365,7 @@ internal fun BytecodePatchContext.findReelTap(): ReelTap {
  * and fields, once for each call and path. 457's controller casts the player to its one
  * implementation and asks the implementation's engine (0ASt.A1t).
  */
-private fun BytecodePatchContext.heldStates(controller: ClassDef, player: String): List<Pair<MethodReference, List<PlayerStep>>> =
+private fun heldStates(controller: ClassDef, player: String): List<Pair<MethodReference, List<PlayerStep>>> =
     controller.methods.flatMap { method ->
         val code = method.code()
         code.indices.mapNotNull { at ->
@@ -382,7 +412,7 @@ private fun Method.isStub(name: String, count: Int) =
 private fun Method.reference(): MethodReference =
     ImmutableMethodReference(definingClass, name, parameterTypes.map(Any::toString), returnType)
 
-private fun BytecodePatchContext.mutable(method: Method): MutableMethod =
+private fun mutable(method: Method): MutableMethod =
     mutableClassDefBy(method.definingClass).methods.single {
         it.name == method.name && it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString) &&
             it.returnType == method.returnType

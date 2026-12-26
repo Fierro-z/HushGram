@@ -50,10 +50,10 @@ class ShareSheetActionsHookTest {
     fun theNamesAreFilteredRightAfterThePickerAnswers() {
         val context = PatchContexts.of(rowClasses())
 
-        val site = context.findActionList()
+        val site = findActionList()
         assertEquals("A00", site.name)
         assertEquals(4, site.moveResult)
-        context.filterActionList(site)
+        filterActionList(site)
 
         assertFiltered("stand-in", context.mutableClassDefBy(BUILDER).methods.single { it.name == "A00" }, site.moveResult)
     }
@@ -63,9 +63,9 @@ class ShareSheetActionsHookTest {
     fun aPickerTakingAHolderIsAskedToo() {
         val context = PatchContexts.of(rowClasses(picker = WITH_HOLDER))
 
-        val site = context.findActionList()
+        val site = findActionList()
         assertEquals(4, site.moveResult)
-        context.filterActionList(site)
+        filterActionList(site)
 
         assertFiltered("holder", context.mutableClassDefBy(BUILDER).methods.single { it.name == "A00" }, site.moveResult)
     }
@@ -77,23 +77,23 @@ class ShareSheetActionsHookTest {
     @Test
     fun aSecondBuilderLeavesThePickerOut() {
         val context = PatchContexts.of(rowClasses(second = true))
-        assertThrows(PatchException::class.java) { context.findActionList() }
-        assertNull(context.findActionListOrWarn())
+        assertThrows(PatchException::class.java) { findActionList() }
+        assertNull(findActionListOrWarn())
     }
 
     @Test
     fun noBuilderLeavesThePickerOut() {
         val context = PatchContexts.of(rowClasses(builds = false))
-        assertThrows(PatchException::class.java) { context.findActionList() }
-        assertNull(context.findActionListOrWarn())
+        assertThrows(PatchException::class.java) { findActionList() }
+        assertNull(findActionListOrWarn())
     }
 
     /** A call the picker answers to something that isn't the names list (no copy_link in its class) isn't the row. */
     @Test
     fun aPickerWithoutCopyLinkLeavesThePickerOut() {
         val context = PatchContexts.of(rowClasses(picksCopyLink = false))
-        assertThrows(PatchException::class.java) { context.findActionList() }
-        assertNull(context.findActionListOrWarn())
+        assertThrows(PatchException::class.java) { findActionList() }
+        assertNull(findActionListOrWarn())
     }
 
     @Test
@@ -119,14 +119,14 @@ class ShareSheetActionsHookTest {
         val pickers = holders.flatMap { it.methods }
             .flatMap { it.implementation?.instructions?.toList().orEmpty() }
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
-            .filter { it.returnType == "Ljava/util/List;" && it.parameterTypes.size in 5..6 }
+            .filter { it.returnType == "Ljava/util/List;" && it.parameterTypes.size in 4..6 }
             .map { it.definingClass }.toSet()
         // Redex pools some strings differently in each build (#77), so the pools the classes ask come along.
         val kept = (holders + FixtureDex.classes(bundle, pickers).values.map { ImmutableClassDef.of(it) }).distinctBy { it.type }
         val context = PatchContexts.of(FixtureDex.withStringPools(bundle, kept))
 
-        val site = context.findActionList()
-        context.filterActionList(site)
+        val site = findActionList()
+        filterActionList(site)
 
         val method = context.mutableClassDefBy(site.type).methods
             .single { it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters }

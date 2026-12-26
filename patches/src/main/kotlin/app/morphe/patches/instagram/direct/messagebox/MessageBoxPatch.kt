@@ -5,9 +5,10 @@
 package app.morphe.patches.instagram.direct.messagebox
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.metaai.COMPOSER_BUTTON
 import app.morphe.patches.instagram.metaai.leadingHookPair
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -44,14 +45,14 @@ private const val FIND_VIEW = "$VIEW->findViewById(I)$VIEW"
 internal val BOX_BUTTON_NAMES = listOf("GALLERY", "STICKER", "VOICE_MESSAGE")
 
 /**
- * Instagram 459's row_thread_composer_button_gallery, row_thread_composer_button_sticker and
+ * Instagram 460's row_thread_composer_button_gallery, row_thread_composer_button_sticker and
  * row_thread_composer_voice ids, in the order of [BOX_BUTTON_NAMES], the same in all three of its builds
- * (aapt2; 458 had 0x7f0b3883, 0x7f0b388d and 0x7f0b38a7, 457 0x7f0b385c, 0x7f0b3866
+ * (aapt2; 459 had 0x7f0b3875, 0x7f0b387f and 0x7f0b3899, 458 0x7f0b3883, 0x7f0b388d and 0x7f0b38a7, 457 0x7f0b385c, 0x7f0b3866
  * and 0x7f0b3880, 456 0x7f0b387b, 0x7f0b3885 and 0x7f0b389f, 455 0x7f0b3870, 0x7f0b387a and 0x7f0b3894, 454 0x7f0b3833, 0x7f0b383d and 0x7f0b3857).
  * 453 gave 0x7f0b3859 to a row_thread_composer_button_voice nothing here looks up, so the voice id isn't the
  * one after the sticker's any more.
  */
-internal val BOX_BUTTON_IDS = listOf(0x7f0b3875, 0x7f0b387f, 0x7f0b3899)
+internal val BOX_BUTTON_IDS = listOf(0x7f0b387e, 0x7f0b3888, 0x7f0b38a2)
 
 /**
  * Leaves the gallery, sticker and voice message buttons off the message box of a chat, as the user
@@ -66,7 +67,7 @@ internal val BOX_BUTTON_IDS = listOf(0x7f0b3875, 0x7f0b387f, 0x7f0b3899)
  * the same checked way.
  */
 @Suppress("unused")
-val messageBoxPatch = bytecodePatch(
+val messageBoxPatch = patch(
     name = "Message box buttons",
     description = "Lets you take the gallery, sticker and voice message buttons off the message box of a chat, and " +
         "keep the text box and Send. Starts with every button showing. Pick which to hide in HushGram settings > Messages.",
@@ -105,7 +106,7 @@ internal class MessageBoxSite(
  * until all of it holds: one holder, one such method, one return in the constructor with nothing
  * jumping onto it, and room for the three views in registers the constructor no longer needs.
  */
-internal fun BytecodePatchContext.findMessageBox(): MessageBoxSite {
+internal fun findMessageBox(): MessageBoxSite {
     val enums = classesHolding(*BOX_BUTTON_NAMES.toTypedArray()).filter { candidate ->
         candidate.superclass == "Ljava/lang/Enum;" && candidate.methods.any { method ->
             method.name == "<clinit>" && boxCode(method).mapNotNull { boxString(it) }.containsAll(BOX_BUTTON_NAMES)
@@ -147,7 +148,7 @@ internal fun BytecodePatchContext.findMessageBox(): MessageBoxSite {
  * three views to [CREATED_HOOK] right before the constructor returns. The constructor's last
  * register is its first parameter, an Activity nothing reads after the return.
  */
-internal fun BytecodePatchContext.hideMessageBoxButtons(site: MessageBoxSite) {
+internal fun hideMessageBoxButtons(site: MessageBoxSite) {
     val holder = mutableClassDefBy(site.type)
     val dispatcher = holder.methods.single {
         it.name == site.dispatcher && it.returnType == "V" && it.parameterTypes.map(CharSequence::toString) == site.dispatcherParameters
@@ -204,7 +205,7 @@ private fun boxLookups(owner: String, constructor: Method): Triple<FieldReferenc
  * getter asks a `getView()`. 454's Redex makes the getter static and hands it the holder too
  * (05TH.A01 on 386014758), so a static getter taking the holder once besides those counts as well.
  */
-private fun BytecodePatchContext.boxAsksOwnGetter(owner: String, method: Method, parameters: List<String>): Boolean {
+private fun boxAsksOwnGetter(owner: String, method: Method, parameters: List<String>): Boolean {
     fun takes(types: List<String>, static: Boolean) = types == parameters ||
         static && types.count { it == owner } == 1 && types.filter { it != owner } == parameters
     val call = boxCode(method).take(6).mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }

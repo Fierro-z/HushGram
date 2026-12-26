@@ -106,7 +106,7 @@ class ReelFillHookTest {
         val posts = FixtureDex.classes(bundle, setOf(POST_TYPE)).values
         val context = PatchContexts.of(FixtureDex.withStringPools(bundle, (loading + posts).distinctBy { it.type }))
         val bind = loading.map { it.type }.toSet().flatMap { context.mutableClassDefBy(it).methods }.single {
-            context.loadsString(it, REEL_BIND_TRACE)
+            loadsString(it, REEL_BIND_TRACE)
         }
         val before = bind.code()
         val store = before.indices.single { before[it].referenceText() == "Landroid/view/ViewGroup\$LayoutParams;->width:I" }
@@ -127,18 +127,19 @@ class ReelFillHookTest {
             !AccessFlags.STATIC.isSet(it.accessFlags) && it.parameterTypes.isEmpty() && it.returnType == "Ljava/lang/Integer;" &&
                 it.code().firstOrNull()?.string() == size
         }?.toReference()?.toString() ?: "$POST_TYPE->$HELD_GETTER_PREFIX$size()Ljava/lang/Integer;".also {
-            assertTrue("$label: Media names $size in a getter or holds it", heldFieldIn(posts.single(), size) != null)
+            assertTrue("$label: Media names $size in a getter or holds it", heldFieldIn(posts.single(), size, FixtureDex.holders(bundle)) != null)
         }
         val postWidth = getter("original_width")
         val postHeight = getter("original_height")
         val self = bind.implementation!!.registerCount - 1 - bind.parameterTypes.size
         val native = NeutralNativePath(bind)
 
-        context.fitReelVideo()
+        PatchContexts.on(context) { fitReelVideo() }
 
         val code = bind.code()
         val wide = views > 15
-        val added = if (wide) 13 else 12
+        val cast = (code[gravity + 4] as ReferenceInstruction).reference.toString().endsWith(":Ljava/lang/Object;")
+        val added = (if (wide) 13 else 12) + (if (cast) 1 else 0)
         assertEquals("$label: $added instructions added", before.count { it.opcode != Opcode.NOP } + added, code.count { it.opcode != Opcode.NOP })
         assertEquals("$label: one ask", 1, code.count { it.referenceText() == FIT_VIDEO_HOOK })
         assertEquals("$label: one hand-over", 1, code.count { it.referenceText() == FIT_BOX_HOOK })
@@ -154,32 +155,38 @@ class ReelFillHookTest {
         assertEquals("$label: out of this", held to self, (code[gravity + 3] as TwoRegisterInstruction).let { it.registerA to it.registerB })
         assertEquals("$label: its post", Opcode.IGET_OBJECT, code[gravity + 4].opcode)
         val post = (code[gravity + 4] as ReferenceInstruction).reference as com.android.tools.smali.dexlib2.iface.reference.FieldReference
-        assertEquals("$label: a post", POST_TYPE, post.type)
+        // 460's binder is merged with other classes and keeps its post as an Object, cast as it's read.
+        val after = if (cast) gravity + 1 else gravity
+        assertEquals("$label: a post", POST_TYPE, if (cast) code[gravity + 5].referenceText() else post.type)
+        if (cast) {
+            assertEquals("$label: cast", Opcode.CHECK_CAST, code[gravity + 5].opcode)
+            assertEquals("$label: in its local", held, (code[gravity + 5] as OneRegisterInstruction).registerA)
+        }
         assertEquals("$label: of the binder's own", bind.definingClass, post.definingClass)
         assertTrue("$label: the one the binder reads", before.any { it.referenceText() == post.toString() })
         assertEquals("$label: off the binder", held to held, (code[gravity + 4] as TwoRegisterInstruction).let { it.registerA to it.registerB })
-        assertEquals("$label: no post goes on", Opcode.IF_EQZ, code[gravity + 5].opcode)
-        assertEquals("$label: on the post", held, (code[gravity + 5] as OneRegisterInstruction).registerA)
-        assertEquals("$label: the post's width", postWidth, code[gravity + 6].referenceText())
-        assertEquals("$label: asked of the post", Opcode.INVOKE_VIRTUAL, code[gravity + 6].opcode)
-        assertEquals("$label: the post alone", listOf(held), (code[gravity + 6] as FiveRegisterInstruction).let {
+        assertEquals("$label: no post goes on", Opcode.IF_EQZ, code[after + 5].opcode)
+        assertEquals("$label: on the post", held, (code[after + 5] as OneRegisterInstruction).registerA)
+        assertEquals("$label: the post's width", postWidth, code[after + 6].referenceText())
+        assertEquals("$label: asked of the post", Opcode.INVOKE_VIRTUAL, code[after + 6].opcode)
+        assertEquals("$label: the post alone", listOf(held), (code[after + 6] as FiveRegisterInstruction).let {
             listOf(it.registerC).take(it.registerCount)
         })
-        assertEquals("$label: kept", Opcode.MOVE_RESULT_OBJECT, code[gravity + 7].opcode)
-        val across = (code[gravity + 7] as OneRegisterInstruction).registerA
+        assertEquals("$label: kept", Opcode.MOVE_RESULT_OBJECT, code[after + 7].opcode)
+        val across = (code[after + 7] as OneRegisterInstruction).registerA
         assertTrue("$label: in another local an invoke names", across <= 15 && across != held)
-        assertEquals("$label: the post's height", postHeight, code[gravity + 8].referenceText())
-        assertEquals("$label: asked of the post too", Opcode.INVOKE_VIRTUAL, code[gravity + 8].opcode)
-        assertEquals("$label: the post alone again", listOf(held), (code[gravity + 8] as FiveRegisterInstruction).let {
+        assertEquals("$label: the post's height", postHeight, code[after + 8].referenceText())
+        assertEquals("$label: asked of the post too", Opcode.INVOKE_VIRTUAL, code[after + 8].opcode)
+        assertEquals("$label: the post alone again", listOf(held), (code[after + 8] as FiveRegisterInstruction).let {
             listOf(it.registerC).take(it.registerCount)
         })
-        assertEquals("$label: over the post", Opcode.MOVE_RESULT_OBJECT, code[gravity + 9].opcode)
-        assertEquals("$label: in its local", held, (code[gravity + 9] as OneRegisterInstruction).registerA)
-        assertEquals("$label: the width", Opcode.MOVE_FROM16, code[gravity + 10].opcode)
-        val widthCopy = (code[gravity + 10] as TwoRegisterInstruction).registerA
-        assertEquals("$label: the video's", width, (code[gravity + 10] as TwoRegisterInstruction).registerB)
+        assertEquals("$label: over the post", Opcode.MOVE_RESULT_OBJECT, code[after + 9].opcode)
+        assertEquals("$label: in its local", held, (code[after + 9] as OneRegisterInstruction).registerA)
+        assertEquals("$label: the width", Opcode.MOVE_FROM16, code[after + 10].opcode)
+        val widthCopy = (code[after + 10] as TwoRegisterInstruction).registerA
+        assertEquals("$label: the video's", width, (code[after + 10] as TwoRegisterInstruction).registerB)
         assertTrue("$label: in a third local an invoke names", widthCopy <= 15 && widthCopy != held && widthCopy != across)
-        var hand = gravity + 11
+        var hand = after + 11
         val arrayIn = if (wide) {
             assertEquals("$label: the views copied", Opcode.MOVE_OBJECT_FROM16, code[hand].opcode)
             assertEquals("$label: from their array", views, (code[hand] as TwoRegisterInstruction).registerB)
@@ -197,7 +204,7 @@ class ReelFillHookTest {
             (code[hand + 1] as? OneRegisterInstruction)?.registerA)
         val flow = ControlFlow.of(bind)
         assertEquals("$label: a no reaches the gravity", hand + 1, flow.normal[gravity + 2].first())
-        assertEquals("$label: and no post", hand + 1, flow.normal[gravity + 5].first())
+        assertEquals("$label: and no post", hand + 1, flow.normal[after + 5].first())
         native.assertPreserved(label, bind, (gravity..hand).toSet())
     }
 
@@ -214,7 +221,7 @@ class ReelFillHookTest {
         val POST_TYPE = FixtureDex.models(bundle).media
         val loading = FixtureDex.classesLoading(bundle, REEL_BIND_TRACE)
         fun binderIn(context: app.morphe.patcher.patch.BytecodePatchContext) =
-            loading.map { it.type }.toSet().flatMap { context.mutableClassDefBy(it).methods }.single { context.loadsString(it, REEL_BIND_TRACE) }
+            loading.map { it.type }.toSet().flatMap { context.mutableClassDefBy(it).methods }.single { PatchContexts.on(context) { loadsString(it, REEL_BIND_TRACE) } }
         fun Instruction.ordersTheCover() = opcode == Opcode.INVOKE_VIRTUAL &&
             ((this as? ReferenceInstruction)?.reference as? MethodReference)?.let {
                 it.name == "setCoverPrioritized" && it.returnType == "V" && it.parameterTypes.map(CharSequence::toString) == listOf("Z")
@@ -237,7 +244,7 @@ class ReelFillHookTest {
         val locals = bind.implementation!!.registerCount - bind.parameterTypes.size - 1
         val native = NeutralNativePath(bind)
 
-        context.hideReelCover()
+        hideReelCover()
 
         val code = bind.code()
         assertEquals("$label: five instructions added", before.count { it.opcode != Opcode.NOP } + 5, code.count { it.opcode != Opcode.NOP })
@@ -261,9 +268,10 @@ class ReelFillHookTest {
             media != holder && media != onTop)
         assertEquals("$label: its post", Opcode.IGET_OBJECT, code[at + 3].opcode)
         val post = (code[at + 3] as ReferenceInstruction).reference as com.android.tools.smali.dexlib2.iface.reference.FieldReference
-        assertEquals("$label: a post", POST_TYPE, post.type)
+        val read = before.indices.first { before[it].referenceText() == post.toString() }
+        assertEquals("$label: a post", POST_TYPE,
+            if (post.type == "Ljava/lang/Object;") before[read + 1].takeIf { it.opcode == Opcode.CHECK_CAST }?.referenceText() else post.type)
         assertEquals("$label: of the binder's own", bind.definingClass, post.definingClass)
-        assertTrue("$label: the one the binder reads", before.any { it.referenceText() == post.toString() })
         assertEquals("$label: off the binder", media to media, (code[at + 3] as TwoRegisterInstruction).let { it.registerA to it.registerB })
         assertEquals("$label: handed over", COVER_BOUND_HOOK, code[at + 4].referenceText())
         assertEquals("$label: an invoke-static", Opcode.INVOKE_STATIC, code[at + 4].opcode)
@@ -290,7 +298,7 @@ class ReelFillHookTest {
         assertTrue("$label: the plain layout comes after the column", plain > check.constant)
         val native = NeutralNativePath(render)
 
-        context.fillWideReelScreen()
+        fillWideReelScreen()
 
         val code = render.code()
         val ask = check.constant
@@ -314,7 +322,7 @@ class ReelFillHookTest {
 
     private fun laysStoriesOut(bundle: File, label: String) {
         val context = PatchContexts.of(FixtureDex.withStringPools(bundle, FixtureDex.classesLoading(bundle, STORY_ASPECT_RATIO)))
-        val layout = context.findStoryLayout()
+        val layout = findStoryLayout()
         val methods = context.mutableClassDefBy(layout.tall.definingClass).methods
         fun own(call: MethodReference) = methods.single {
             it.name == call.name && it.returnType == call.returnType &&
@@ -337,7 +345,7 @@ class ReelFillHookTest {
         val before = listOf(tall, sized).associateWith { it.code() }
         val natives = listOf(tall, sized).associateWith { NeutralNativePath(it) }
 
-        context.fillStoryScreen()
+        PatchContexts.on(context) { fillStoryScreen() }
 
         for ((what, method) in listOf("$label tall-screen check" to tall, "$label sized layout's check" to sized)) {
             val stock = before.getValue(method)
@@ -417,19 +425,20 @@ class ReelFillHookTest {
         val context = PatchContexts.of(
             FixtureDex.withStringPools(bundle, (loading + models + ancestry + checks + storyAncestry).distinctBy { it.type }),
         )
-        val layout = context.findStoryLayout()
-        val found = context.findStoryBinder(layout)
-        val stickers = context.findSharedPostStickers()
+        val layout = findStoryLayout()
+        val found = findStoryBinder(layout)
+        val stickers = findSharedPostStickers()
         val listParameters = stickers.list.parameterTypes.map(CharSequence::toString)
+        val storyAt = if (stickers.storyFirst) 0 else 1
         if (stickers.static) {
-            assertEquals("$label: the kind, then the story", 2, listParameters.size)
-            assertTrue("$label: the story is a ${listParameters[1]}", context.isA(STORY_REEL_ITEM, listParameters[1]))
+            assertEquals("$label: the kind and the story", 2, listParameters.size)
+            assertTrue("$label: the story is a ${listParameters[storyAt]}", isA(STORY_REEL_ITEM, listParameters[storyAt]))
         } else {
             assertEquals("$label: the story's own sticker list", STORY_REEL_ITEM, stickers.list.definingClass)
             assertEquals("$label: of one kind", 1, listParameters.size)
         }
         assertEquals("$label: a list", "Ljava/util/List;", stickers.list.returnType)
-        assertEquals("$label: of one kind", stickers.kind.type, listParameters[0])
+        assertEquals("$label: of one kind", stickers.kind.type, listParameters[if (stickers.static) 1 - storyAt else 0])
         assertEquals("$label: the kind is a constant of its own type", stickers.kind.type, stickers.kind.definingClass)
         fun MethodReference.same(method: Method) = method.name == name &&
             method.parameterTypes.map(CharSequence::toString) == parameterTypes.map(CharSequence::toString)
@@ -458,7 +467,7 @@ class ReelFillHookTest {
         }
         val bindNative = NeutralNativePath(binder)
 
-        context.layStoriesOutAsTheyBind()
+        PatchContexts.on(context) { layStoriesOutAsTheyBind() }
 
         val code = binder.code()
         val bind = "$label binder"
@@ -476,7 +485,7 @@ class ReelFillHookTest {
         assertEquals("$bind: in the second local", 1, (code[3] as OneRegisterInstruction).registerA)
         assertEquals("$bind: an invoke as the check makes it", if (stickers.static) Opcode.INVOKE_STATIC else Opcode.INVOKE_VIRTUAL, code[4].opcode)
         assertEquals("$bind: of the story's sticker list", stickers.list.toString(), code[4].referenceText())
-        assertEquals("$bind: on the story and the kind, in the list's order", if (stickers.static) listOf(1, 0) else listOf(0, 1),
+        assertEquals("$bind: on the story and the kind, in the list's order", if (stickers.static && !stickers.storyFirst) listOf(1, 0) else listOf(0, 1),
             (code[4] as FiveRegisterInstruction).arguments())
         assertEquals("$bind: the stickers", Opcode.MOVE_RESULT_OBJECT, code[5].opcode)
         assertEquals("$bind: in the second local", 1, (code[5] as OneRegisterInstruction).registerA)
@@ -545,7 +554,7 @@ class ReelFillHookTest {
         val list = ImmutableMethodReference(STORY_REEL_ITEM, "stickers", listOf(STICKER_KIND), "Ljava/util/List;")
         fun refused(why: String, vararg check: Instruction) {
             val context = PatchContexts.of(storyModels(*check))
-            val refusal = assertThrows(PatchException::class.java) { context.findSharedPostStickers() }
+            val refusal = assertThrows(PatchException::class.java) { findSharedPostStickers() }
             assertTrue(refusal.message, refusal.message!!.contains(why))
         }
         refused("reads 0 sticker lists", ImmutableInstruction21c(Opcode.SGET_OBJECT, 0, CLIPS_FIELD),
@@ -563,7 +572,7 @@ class ReelFillHookTest {
             ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 1),
             ImmutableInstruction21c(Opcode.SGET_OBJECT, 0, CLIPS_FIELD),
             ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0),
-        )).findSharedPostStickers()
+        )).let { _ -> findSharedPostStickers() }
         assertEquals("the list", list.toString(), found.list.toString())
         assertEquals("of that kind", kind.toString(), found.kind.toString())
     }
@@ -574,14 +583,21 @@ class ReelFillHookTest {
      * binder calls that helper the same way. A helper the binder can't call stops the patch.
      */
     @Test
-    fun anOutlinedSharedReelCheckAsksAStaticHelper() {
+    fun anOutlinedSharedReelCheckAsksAStaticHelper() = outlinedCheckAsksAStaticHelper(storyFirst = false)
+
+    /** 460's 32-bit helpers (06Oe.A0A on 386614098) take the story itself, ahead of the kind. */
+    @Test
+    fun anOutlinedSharedReelCheckAsksAStaticHelperTakingTheStoryFirst() = outlinedCheckAsksAStaticHelper(storyFirst = true)
+
+    private fun outlinedCheckAsksAStaticHelper(storyFirst: Boolean) {
         val kind = ImmutableFieldReference(STICKER_KIND, "media", STICKER_KIND)
-        val stickered = "Lfixture/Stickered;"
+        val stickered = if (storyFirst) STORY_REEL_ITEM else "Lfixture/Stickered;"
+        val takes = listOf(STICKER_KIND, stickered).let { if (storyFirst) it.reversed() else it }
         val helperType = "Lfixture/Stickers;"
-        val list = ImmutableMethodReference(helperType, "of", listOf(STICKER_KIND, stickered), "Ljava/util/List;")
+        val list = ImmutableMethodReference(helperType, "of", takes, "Ljava/util/List;")
         fun helper(access: Int) = ImmutableClassDef(helperType, access, "Ljava/lang/Object;", null, null, null, null,
             listOf(ImmutableMethod(helperType, "of",
-                listOf(ImmutableMethodParameter(STICKER_KIND, null, null), ImmutableMethodParameter(stickered, null, null)),
+                takes.map { ImmutableMethodParameter(it, null, null) },
                 "Ljava/util/List;", AccessFlags.PUBLIC.value or AccessFlags.STATIC.value, null, null,
                 ImmutableMethodImplementation(3, listOf(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN_OBJECT, 0)), null, null))))
         val checks = ImmutableClassDef("Lfixture/Checks;", AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, "Ljava/lang/Object;",
@@ -589,21 +605,23 @@ class ReelFillHookTest {
                 AccessFlags.PUBLIC.value or AccessFlags.STATIC.value or AccessFlags.FINAL.value, null, null,
                 ImmutableMethodImplementation(3, listOf(
                     ImmutableInstruction21c(Opcode.SGET_OBJECT, 0, kind),
-                    ImmutableInstruction35c(Opcode.INVOKE_STATIC, 2, 0, 2, 0, 0, 0, list),
+                    ImmutableInstruction35c(Opcode.INVOKE_STATIC, 2, if (storyFirst) 2 else 0, if (storyFirst) 0 else 2, 0, 0, 0, list),
                     ImmutableInstruction11x(Opcode.MOVE_RESULT_OBJECT, 1),
                     ImmutableInstruction21c(Opcode.SGET_OBJECT, 0, CLIPS_FIELD),
                     ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0),
                 ), null, null))))
         // The story's own boolean no longer reads CLIPS.
-        val story = storyModels(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0), interfaces = listOf(stickered))
+        val story = storyModels(ImmutableInstruction11n(Opcode.CONST_4, 0, 0), ImmutableInstruction11x(Opcode.RETURN, 0), interfaces = listOf(stickered).filter { !storyFirst })
 
-        val found = PatchContexts.of(story + checks + helper(AccessFlags.PUBLIC.value)).findSharedPostStickers()
+        val found = PatchContexts.of(story + checks + helper(AccessFlags.PUBLIC.value)).let { _ -> findSharedPostStickers() }
         assertTrue("a static helper", found.static)
+        assertEquals("the story first", storyFirst, found.storyFirst)
+        assertEquals("called in its order", if (storyFirst) "{ v0, v1 }" else "{ v1, v0 }", found.called)
         assertEquals("the helper", list.toString(), found.list.toString())
         assertEquals("of that kind", kind.toString(), found.kind.toString())
 
         val refusal = assertThrows(PatchException::class.java) {
-            PatchContexts.of(story + checks + helper(AccessFlags.FINAL.value)).findSharedPostStickers()
+            PatchContexts.of(story + checks + helper(AccessFlags.FINAL.value)).let { _ -> findSharedPostStickers() }
         }
         assertTrue(refusal.message, refusal.message!!.contains("can't be called from the story binder"))
     }
@@ -651,8 +669,8 @@ class ReelFillHookTest {
             val native = NeutralNativePath(decision)
 
             // In the patch's order: Fill after the multiply, then Fit at the start.
-            context.fillReelScreen()
-            context.fitReelScreen()
+            fillReelScreen()
+            fitReelScreen()
 
             val code = decision.code()
             assertEquals("$what: ten instructions added", before.size + 10, code.size)
@@ -689,7 +707,7 @@ class ReelFillHookTest {
             val source = decision.parameterRegisterNumber(decision.parameterTypes.indexOfFirst { it.toString() == REEL_VIEWER_SOURCE })
             val native = NeutralNativePath(decision)
 
-            context.fillReelScreen()
+            fillReelScreen()
 
             val code = decision.code()
             val fetch = multiply + 1

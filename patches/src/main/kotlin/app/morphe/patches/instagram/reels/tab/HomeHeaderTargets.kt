@@ -5,8 +5,9 @@
 package app.morphe.patches.instagram.reels.tab
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.misc.comment.replace
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -60,6 +61,7 @@ internal const val CHEVRON_ROOM = "$EXTENSION_PACKAGE/reels/HomeLogo;->chevronRo
 
 private const val OBJECT = "Ljava/lang/Object;"
 private const val INTEGER = "Ljava/lang/Integer;"
+private const val ENUM = "Ljava/lang/Enum;"
 private const val IMAGE_VIEW = "Landroid/widget/ImageView;"
 private const val LINEAR_LAYOUT = "Landroid/widget/LinearLayout;"
 private const val VIEW_GROUP = "Landroid/view/ViewGroup;"
@@ -93,11 +95,11 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  *  - the method that draws the header from a state takes the session and the state, and reads the
  *    state's list of buttons, which the state's constructor keeps from its first parameter;
  *  - the one private method taking an ImageView and a button wires an image button's click, so its
- *    second parameter is the image button type, whose constructor takes the kind, the label and the
- *    icon, and stores that icon in an int field;
+ *    second parameter is the image button type, whose constructor takes the kind (an Integer up to
+ *    459, an enum constant in 460), the label and the icon, and stores that icon in an int field;
  *  - the drawing method asks, by type, whether each button is the image button or the notifications
- *    heart, which extends the same class as the image button and is the only other type it asks about
- *    that does;
+ *    heart, which is the only other type it asks about of the same kind: both extend one class up to
+ *    459, and 460 made that class an interface both implement;
  *  - the drawing method adds the heart's view, cast to [TOASTING_BADGE], to one of the header's
  *    LinearLayout fields (through a static (ViewGroup, View) helper up to 458, ViewGroup.addView in
  *    459), and that field is the end row;
@@ -105,7 +107,7 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  *    LinearLayout fields the same minimum width: the end row and the start row;
  *  - the header has one field of [TITLE_VIEW], the view between the two rows.
  */
-internal fun BytecodePatchContext.findHomeHeader(): HomeHeaderHook {
+internal fun findHomeHeader(): HomeHeaderHook {
     val bar = classDefByOrNull(MAIN_FEED_ACTION_BAR) ?: refuse("this Instagram build has no $MAIN_FEED_ACTION_BAR")
     // 459 added a trailing boolean (whether the floating header may take over), so flags may follow the state.
     val draws = bar.methods.filter { method ->
@@ -149,12 +151,19 @@ internal fun BytecodePatchContext.findHomeHeader(): HomeHeaderHook {
         .mapNotNull { (it as ReferenceInstruction).reference as? TypeReference }.map { it.type }.toSet()
     if (image !in asked) refuse("the header doesn't ask whether a button is its image button $image, it asked about $asked")
     val imageClass = classDefByOrNull(image) ?: refuse("the image button type $image isn't in the app")
-    // The other kind of button extends the same class as the image button; the other types it asks about don't.
-    val siblings = (asked - image).filter { classDefByOrNull(it)?.superclass == imageClass.superclass }
+    // The other kind of button extends the same class as the image button, or implements the same interface; the
+    // other types it asks about don't.
+    val base = imageClass.superclass.takeIf { it != OBJECT }
+    val siblings = (asked - image).filter { type ->
+        val other = classDefByOrNull(type) ?: return@filter false
+        if (base != null) other.superclass == base else other.superclass == OBJECT && other.interfaces.any { it in imageClass.interfaces }
+    }
     val badge = siblings.singleOrNull()
         ?: refuse("expected the header to ask about one button type besides $image, found $siblings among $asked")
     val builders = imageClass.methods.filter { method ->
-        method.name == "<init>" && method.parameterTypes.map(CharSequence::toString) == listOf(INTEGER, INTEGER, "I")
+        val parameters = method.parameterTypes.map(CharSequence::toString)
+        method.name == "<init>" && parameters.size == 3 && parameters.drop(1) == listOf(INTEGER, "I") &&
+            (parameters[0] == INTEGER || classDefByOrNull(parameters[0])?.superclass == ENUM)
     }
     val builder = builders.singleOrNull() ?: refuse("expected one constructor of $image taking a kind, a label and an icon, found ${builders.size}")
     val iconRegister = builder.parameterRegisterNumber(2)
@@ -277,7 +286,7 @@ internal fun endRows(code: List<Instruction>): List<FieldReference> = code.indic
  * [GHOST_BUTTON] as the method that draws it starts. Only called once [findHomeHeader] found
  * everything.
  */
-internal fun BytecodePatchContext.hideHomeHeaderButtons(hook: HomeHeaderHook) {
+internal fun hideHomeHeaderButtons(hook: HomeHeaderHook) {
     // Two registers, so v0 is a local and p0 is v1: the icon stub casts p0 after instance-of wrote
     // v0, and with one register that write would land on p0 and Android's verifier rejects the class.
     replace(mutableClassDefBy(HOME_HEADER).methods.single { it.isStub(HEADER_ICON_STUB) }, 2, """
@@ -318,7 +327,7 @@ internal fun BytecodePatchContext.hideHomeHeaderButtons(hook: HomeHeaderHook) {
  * null for anything that isn't the header. Two registers for the same reason as the icon stub: v0
  * is a local and p0, the header, is v1.
  */
-private fun BytecodePatchContext.readFromHeader(stub: String, field: String) {
+private fun readFromHeader(stub: String, field: String) {
     replace(mutableClassDefBy(HOME_HEADER).methods.single { it.isReadStub(stub) }, 2, """
         instance-of v0, p0, $MAIN_FEED_ACTION_BAR
         if-eqz v0, :other
@@ -345,7 +354,7 @@ internal class ChevronRoomHook(val method: Method, val index: Int, val room: Int
  * gets. With the logo at the start that padding pushes the logo off it once the feed scrolls and the
  * chevron shows (#602).
  */
-internal fun BytecodePatchContext.findChevronRoom(): ChevronRoomHook {
+internal fun findChevronRoom(): ChevronRoomHook {
     val title = classDefByOrNull(TITLE_VIEW) ?: refuse("this Instagram build has no $TITLE_VIEW")
     val measures = title.methods.filter { method ->
         method.name == "onMeasure" && method.parameterTypes.map(CharSequence::toString) == listOf("I", "I") && method.returnType == "V"
@@ -407,7 +416,7 @@ internal fun roomAdded(code: List<Instruction>, index: Int): Int? {
  * register, so the start padding the title view sets is the end padding plus what the extension
  * answers. Only called once [findChevronRoom] found everything.
  */
-internal fun BytecodePatchContext.keepChevronRoom(hook: ChevronRoomHook) {
+internal fun keepChevronRoom(hook: ChevronRoomHook) {
     mutableClassDefBy(TITLE_VIEW).methods.single { it.sameShape(hook.method) }.addInstructions(
         hook.index,
         """

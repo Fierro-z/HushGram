@@ -7,10 +7,11 @@ package app.morphe.patches.instagram.misc.resignedtrust
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
+import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -19,7 +20,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
-import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
@@ -64,20 +64,18 @@ class FacebookAppLoginHookTest {
 
     private fun Method.code(): List<Instruction> = implementation!!.instructions.toList()
 
-    private fun Method.strings(): Set<String> =
-        code().mapNotNullTo(HashSet()) { ((it as? ReferenceInstruction)?.reference as? StringReference)?.string }
-
     private fun routes(bundle: File, label: String) {
         val kept = FixtureDex.withStringPools(bundle, FixtureDex.classesLoading(bundle, FACEBOOK_PROXY_AUTH))
             .map { ImmutableClassDef.of(it) }
         val context = PatchContexts.of(kept.distinctBy { it.type })
-        val found = context.facebookAppLoginHandler()
+        val found = facebookAppLoginHandler()
         val handler = context.mutableClassDefBy(found.definingClass).methods.single { it.toString() == found.toString() }
         val what = "$label ${handler.definingClass}->${handler.name}"
 
         // The handler it found is the app login: besides the Facebook app's login screen it names
         // the Facebook beta, the first app it tries.
-        assertTrue("$what: names the beta", "com.facebook.wakizashi" in handler.strings())
+        // 460's x86 build asks a string pool for the name.
+        assertTrue("$what: names the beta", loadsString(handler, "com.facebook.wakizashi"))
         val stock = handler.code()
         val at = handler.resolveActivityCalls().single()
         val registers = (stock[at] as FiveRegisterInstruction).let { listOf(it.registerC, it.registerD, it.registerE) }
@@ -104,7 +102,7 @@ class FacebookAppLoginHookTest {
             AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, null, null,
             ImmutableMethodImplementation(registers, emptyList(), null, null),
         ),
-    ).apply { addInstructionsWithLabels(0, body) }
+    ).apply { addInstructions(0, body) }
 
     @Test
     fun `a lookup over a register range keeps its range`() {

@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.stories.quality
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -27,6 +27,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction35c
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableField
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
@@ -55,7 +56,10 @@ class UploadStoriesAtFullQualityHookTest {
     private val transcodeUpload = "Lfixture/TranscodeUpload;"
     private val mediaSource = "Lfixture/MediaSource;"
     private val sharedSource = "Lfixture/SharedSource;"
-    private val uploadNetwork = "Lfixture/UploadNetwork;"
+    private val stepper = "Lfixture/IngestionStep;"
+    private val renderState = "Lfixture/RenderState;"
+    private val postState = "Lfixture/PostState;"
+    private val pendingPost = "Lfixture/PendingPost;"
     private val reader = "$prefs->A00($store)Z"
 
     /** The hook the patch writes is in the StoryUploadQuality the bundle ships, public and static. */
@@ -77,10 +81,10 @@ class UploadStoriesAtFullQualityHookTest {
         val context = PatchContexts.of(classes)
         val before = classes.associate { c -> c.type to c.methods.associate { it.name to it.code().size } }
 
-        val check = context.findStoryUploadQuality()
-        val setter = context.findBitrateSetter(check)
-        context.raiseStoryUploadQuality(check)
-        context.raiseBitrate(check, setter)
+        val check = findStoryUploadQuality()
+        val setter = findBitrateSetter(check)
+        raiseStoryUploadQuality(check)
+        raiseBitrate(check, setter)
 
         assertEquals("the check", strategy to "A08", check.type to check.name)
         assertEquals("the share type field", "A03", check.shareType.name)
@@ -117,7 +121,7 @@ class UploadStoriesAtFullQualityHookTest {
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
             val failure = assertThrows(expected, PatchException::class.java) {
-                context.raiseStoryUploadQuality(context.findStoryUploadQuality())
+                raiseStoryUploadQuality(findStoryUploadQuality())
             }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             assertNothingWritten(expected, context, classes)
@@ -146,11 +150,11 @@ class UploadStoriesAtFullQualityHookTest {
             val classes = FixtureDex.withStringPools(bundle, wanted)
             val context = PatchContexts.of(classes)
 
-            val pref = context.findHighQualityPref()
-            val check = context.findStoryUploadQuality()
-            val setter = context.findBitrateSetter(check)
-            context.raiseStoryUploadQuality(check)
-            context.raiseBitrate(check, setter)
+            val pref = findHighQualityPref()
+            val check = findStoryUploadQuality()
+            val setter = findBitrateSetter(check)
+            raiseStoryUploadQuality(check)
+            raiseBitrate(check, setter)
 
             assertTrue("${bundle.name}: the reader $pref", pref.parameterTypes.size == 1 && pref.returnType == "Z")
             val patched = context.mutableClassDefBy(check.type).methods.single { it.name == check.name && it.parameterTypes.isEmpty() && it.returnType == "Z" }
@@ -175,8 +179,8 @@ class UploadStoriesAtFullQualityHookTest {
     fun aSetterThePatchCantReadFailsBeforeAnythingChanges() {
         val classes = classes(twoBitrateFields = false)
         val context = PatchContexts.of(classes)
-        val check = context.findStoryUploadQuality()
-        val failure = assertThrows(PatchException::class.java) { context.findBitrateSetter(check) }
+        val check = findStoryUploadQuality()
+        val failure = assertThrows(PatchException::class.java) { findBitrateSetter(check) }
         assertTrue(failure.message, failure.message!!.contains("writes 1 int fields of the transcode params, expected two of one class"))
         assertTrue("nothing written", classes.flatMap { c -> context.mutableClassDefBy(c.type).methods }.none { m -> m.code().any { it.referenceText() == BITRATE_HOOK } })
     }
@@ -185,8 +189,8 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun aSetterWithNoFrameRateFails() {
         val context = PatchContexts.of(classes(frameRateFallback = false))
-        val check = context.findStoryUploadQuality()
-        val failure = assertThrows(PatchException::class.java) { context.findBitrateSetter(check) }
+        val check = findStoryUploadQuality()
+        val failure = assertThrows(PatchException::class.java) { findBitrateSetter(check) }
         assertTrue(failure.message, failure.message!!.contains("reads 0 frame rates with the $DEFAULT_FRAME_RATE fps fallback, expected one"))
     }
 
@@ -195,8 +199,8 @@ class UploadStoriesAtFullQualityHookTest {
     fun theWidthStepAsksTheHookFirst() {
         val classes = widthClasses()
         val context = PatchContexts.of(classes)
-        val step = context.findWidthStep()
-        context.raiseWidth(step)
+        val step = findWidthStep()
+        raiseWidth(step)
         assertEquals("the step", widths to "A00", step.method.definingClass to step.method.name)
         assertEquals("the getter", "DXk", step.shareType.name)
         val method = context.mutableClassDefBy(widths).methods.single { it.name == "A00" }
@@ -209,8 +213,8 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun anInterfaceUploadIsAskedThroughTheInterface() {
         val context = PatchContexts.of(widthClasses(interfaceUpload = true))
-        val step = context.findWidthStep()
-        context.raiseWidth(step)
+        val step = findWidthStep()
+        raiseWidth(step)
         val method = context.mutableClassDefBy(widths).methods.single { it.name == "A00" }
         assertEquals("the call", Opcode.INVOKE_INTERFACE, method.code()[3].opcode)
     }
@@ -219,8 +223,8 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun aWidthStepCalledOnAnObjectIsHookedWhereItsParametersArrive() {
         val context = PatchContexts.of(widthClasses(onInstance = true))
-        val step = context.findWidthStep()
-        context.raiseWidth(step)
+        val step = findWidthStep()
+        raiseWidth(step)
         assertEquals("the step", widths to "A00", step.method.definingClass to step.method.name)
         val method = context.mutableClassDefBy(widths).methods.single { it.name == "A00" }
         assertTrue("the step is an instance method", !AccessFlags.STATIC.isSet(method.accessFlags))
@@ -244,7 +248,7 @@ class UploadStoriesAtFullQualityHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.findWidthStep() }
+            val failure = assertThrows(expected, PatchException::class.java) { findWidthStep() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
         }
     }
@@ -253,8 +257,8 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun thePhotoSetupAsksTheHookFirst() {
         val context = PatchContexts.of(photoClasses())
-        val setup = context.findPhotoSetup()
-        context.raisePhotoQuality(setup)
+        val setup = findPhotoSetup()
+        raisePhotoQuality(setup)
         assertEquals("the setup", encoder to "A02", setup.method.definingClass to setup.method.name)
         assertEquals("no field on the setup's shape", null, setup.field)
         assertPhotoHooked("stand-in", context.mutableClassDefBy(encoder).methods.single { it.name == "A02" })
@@ -264,7 +268,7 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun aSetupCompressingThroughAHelperIsStillFound() {
         val context = PatchContexts.of(photoClasses(throughHelper = true))
-        val setup = context.findPhotoSetup()
+        val setup = findPhotoSetup()
         assertEquals("the setup", encoder to "A02", setup.method.definingClass to setup.method.name)
     }
 
@@ -275,10 +279,10 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun anInlinedSetupHooksThePhotosQualityField() {
         val context = PatchContexts.of(inlinedPhotoClasses())
-        val setup = context.findPhotoSetup()
+        val setup = findPhotoSetup()
         assertEquals("the compressing method", encoder to "A04", setup.method.definingClass to setup.method.name)
         assertEquals("the quality field", "$encoder->A01:I", setup.field.toString())
-        context.raisePhotoQuality(setup)
+        raisePhotoQuality(setup)
         assertPhotoFieldHooked("stand-in", context.mutableClassDefBy(encoder).methods.single { it.name == "A04" }, "$encoder->A01:I")
     }
 
@@ -287,7 +291,7 @@ class UploadStoriesAtFullQualityHookTest {
     fun anInlinedPhotoThePatchCantReadFails() {
         for (classes in listOf(inlinedPhotoClasses(qualityFromField = false), inlinedPhotoClasses(jumpBetween = true))) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(PatchException::class.java) { context.findPhotoSetup() }
+            val failure = assertThrows(PatchException::class.java) { findPhotoSetup() }
             assertTrue(failure.message, failure.message!!.contains("expected one photo class built beside"))
         }
     }
@@ -296,7 +300,7 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun aPhotoSetupThePatchCantReadFails() {
         val context = PatchContexts.of(photoClasses(compress = false))
-        val failure = assertThrows(PatchException::class.java) { context.findPhotoSetup() }
+        val failure = assertThrows(PatchException::class.java) { findPhotoSetup() }
         assertTrue(failure.message, failure.message!!.contains("expected one photo setup"))
     }
 
@@ -304,11 +308,11 @@ class UploadStoriesAtFullQualityHookTest {
     @Test
     fun thePhotoSizeStepAsksTheHookForEachSize() {
         val context = PatchContexts.of(photoSizeClasses())
-        val step = context.findPhotoSizeStep()
+        val step = findPhotoSizeStep()
         assertEquals("the step", sizer to "A01", step.method.definingClass to step.method.name)
         // p9, p10 and p11 past eight locals and `this`, as on 454.
         assertEquals("the flags", mapOf(3072 to 17, 4096 to 18, 8192 to 19), step.tiers)
-        context.raisePhotoSize(step)
+        raisePhotoSize(step)
         assertPhotoSizeHooked("stand-in", context.mutableClassDefBy(sizer).methods.single { it.name == "A01" })
     }
 
@@ -323,7 +327,7 @@ class UploadStoriesAtFullQualityHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.raisePhotoSize(context.findPhotoSizeStep()) }
+            val failure = assertThrows(expected, PatchException::class.java) { raisePhotoSize(findPhotoSizeStep()) }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = context.mutableClassDefBy(sizer).methods.filter { m -> m.code().any { it.referenceText() == PHOTO_TIER_HOOK } }
             assertTrue("$expected: something was written to $written", written.isEmpty())
@@ -364,18 +368,18 @@ class UploadStoriesAtFullQualityHookTest {
             val classes = FixtureDex.withStringPools(bundle, wanted.distinctBy { it.type })
             val context = PatchContexts.of(classes)
 
-            val step = context.findWidthStep()
-            val setup = runCatching { context.findPhotoSetup() }.getOrElse {
+            val step = findWidthStep()
+            val setup = runCatching { findPhotoSetup() }.getOrElse {
                 failures += "${bundle.name}: ${it.message}"
                 continue
             }
-            val size = runCatching { context.findPhotoSizeStep() }.getOrElse {
+            val size = runCatching { findPhotoSizeStep() }.getOrElse {
                 failures += "${bundle.name}: ${it.message}"
                 continue
             }
-            context.raiseWidth(step)
-            context.raisePhotoQuality(setup)
-            context.raisePhotoSize(size)
+            raiseWidth(step)
+            raisePhotoQuality(setup)
+            raisePhotoSize(size)
 
             val everything = classes.map { it.type }.distinct().flatMap { type -> context.mutableClassDefBy(type).methods }
             assertEquals("${bundle.name}: photo size hooks", listOf(PHOTO_TIERS.size), everything.map { m -> m.code().count { it.referenceText() == PHOTO_TIER_HOOK } }.filter { it > 0 })
@@ -405,7 +409,7 @@ class UploadStoriesAtFullQualityHookTest {
         val context = PatchContexts.of(classes)
         val before = classes.associate { c -> c.type to c.methods.associate { it.name to it.code().size } }
 
-        val settings = context.findUploadSettings()
+        val settings = findUploadSettings()
         assertEquals("the method", reply to "A01", settings.method.definingClass to settings.method.name)
         assertEquals(
             "upload, size, frame rate, scale-up and short side",
@@ -414,12 +418,12 @@ class UploadStoriesAtFullQualityHookTest {
         )
         assertEquals(
             "the route to the share type, past the source only a subclass of holds one",
-            listOf("$transcodeUpload->A0L", "$uploadNetwork->A02"),
-            listOf("${settings.holder.definingClass}->${settings.holder.name}", "${settings.shareType.definingClass}->${settings.shareType.name}"),
+            listOf("$transcodeUpload->A0B", postState, "$postState->A00", "$pendingPost->A1w"),
+            settings.route.let { listOf("${it.holder.definingClass}->${it.holder.name}", it.carrier, "${it.post.definingClass}->${it.post.name}", "${it.shareType.definingClass}->${it.shareType.name}") },
         )
         assertEquals("the free locals", 0 to 1, settings.scratch to settings.answer)
 
-        context.raiseUploadSize(settings)
+        raiseUploadSize(settings)
         assertUploadSizeHooked("stand-in", context.mutableClassDefBy(reply).methods.single { it.name == "A01" }, settings)
         for (c in classes) {
             for (method in context.mutableClassDefBy(c.type).methods) {
@@ -447,7 +451,7 @@ class UploadStoriesAtFullQualityHookTest {
             """,
         )
         val context = PatchContexts.of(uploadSettingsClasses() + classDef(keeper, listOf(keeps)))
-        val settings = context.findUploadSettings()
+        val settings = findUploadSettings()
         assertEquals("the method", reply to "A01", settings.method.definingClass to settings.method.name)
     }
 
@@ -460,13 +464,14 @@ class UploadStoriesAtFullQualityHookTest {
             uploadSettingsClasses(calls = 2) to "expected one transcode builder call in $where, found 2",
             uploadSettingsClasses(sizeFromReply = false) to "the size $where hands the transcode builder in v7 isn't read from the server's reply",
             uploadSettingsClasses(jumpsToCall = true) to "something jumps to the transcode builder call in $where",
-            uploadSettingsClasses(holders = 0) to "$transcodeUpload holds 0 fields of a class holding a share type, expected one",
-            uploadSettingsClasses(holders = 2) to "$transcodeUpload holds 2 fields of a class holding a share type, expected one",
+            uploadSettingsClasses(holders = 0) to "$transcodeUpload has 0 fields its builders put an object holding only the post in, expected one",
+            uploadSettingsClasses(holders = 2) to "$transcodeUpload has 2 fields its builders put an object holding only the post in, expected one",
+            uploadSettingsClasses(postOnly = false) to "$transcodeUpload has 0 fields its builders put an object holding only the post in, expected one",
             uploadSettingsClasses(busy = true) to "has 0 local register(s) up to v15 that nothing reads",
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.raiseUploadSize(context.findUploadSettings()) }
+            val failure = assertThrows(expected, PatchException::class.java) { raiseUploadSize(findUploadSettings()) }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = context.mutableClassDefBy(reply).methods.filter { m -> m.code().any { it.referenceText() == UPLOAD_SIZE_HOOK } }
             assertTrue("$expected: something was written to $written", written.isEmpty())
@@ -475,8 +480,8 @@ class UploadStoriesAtFullQualityHookTest {
 
     /**
      * Every declared build reads the server's transcode size in one method and hands it to one
-     * transcoder call, whose upload holds one class carrying a share type, and both hooks go in right
-     * before that call, once. Builds reach the upload differently (a field of `this` on 386014758, a
+     * transcoder call, whose upload's builder hands it one object holding only the post, and both hooks
+     * go in right before that call, once. Builds reach the upload differently (a field of `this` on 386014758, a
      * field of `this` cast to a merged class on 386014704) and 386014757's transcoder tests no source.
      */
     @Test
@@ -492,13 +497,17 @@ class UploadStoriesAtFullQualityHookTest {
                 .filter { it.parameterTypes.size == 9 }
             val uploads = calls.map { it.parameterTypes[2].toString() }.toSet()
             val linked = FixtureDex.classes(bundle, calls.map { it.definingClass }.toSet() + uploads).values
-            val held = linked.filter { it.type in uploads }.flatMap { it.fields }.map { it.type }.filter { it.startsWith("L") }.toSet()
-            val holders = FixtureDex.classes(bundle, held).values
-            val classes = FixtureDex.withStringPools(bundle, (readers + linked + holders).distinctBy { it.type })
+            val makers = FixtureDex.classesCreating(bundle, uploads)
+            val made = makers.flatMap { it.methods }.flatMap { it.code() }.filter { it.opcode == Opcode.NEW_INSTANCE }
+                .mapTo(HashSet()) { ((it as ReferenceInstruction).reference as TypeReference).type }
+            val holders = FixtureDex.classes(bundle, made).values
+            val held = holders.flatMap { it.fields }.map { it.type }.filterTo(HashSet()) { it.startsWith("L") }
+            val posts = FixtureDex.classes(bundle, held).values
+            val classes = FixtureDex.withStringPools(bundle, (readers + linked + makers + holders + posts).distinctBy { it.type })
             val context = PatchContexts.of(classes)
 
-            val settings = context.findUploadSettings()
-            context.raiseUploadSize(settings)
+            val settings = findUploadSettings()
+            raiseUploadSize(settings)
             val everything = classes.map { it.type }.distinct().flatMap { type -> context.mutableClassDefBy(type).methods }
             assertEquals("${bundle.name}: size hooks", 1, everything.sumOf { m -> m.code().count { it.referenceText() == UPLOAD_SIZE_HOOK } })
             val parameters = settings.method.parameterTypes.map(CharSequence::toString)
@@ -509,15 +518,15 @@ class UploadStoriesAtFullQualityHookTest {
     }
 
     /**
-     * Right before the transcoder call: the upload it's handed, its network settings, and their share
-     * type, or null when it has none; the size hook with that, the size and the short side flag, its
+     * Right before the transcoder call: the upload it's handed, the object holding its post, the post,
+     * and its share type, or null when there's no post; the size hook with that, the size and the short side flag, its
      * answer replacing the size and turning the scale-up off only when it differs; then the frame rate
      * hook's answer replacing the frame rate.
      */
     private fun assertUploadSizeHooked(what: String, method: Method, settings: UploadSettings) {
         val code = method.code()
         val at = code.indexOfFirst { it.referenceText() == UPLOAD_SIZE_HOOK }
-        val start = at - 4
+        val start = at - SHARE_TYPE_ROUTE_SIZE
         assertTrue("$what: hooked", start >= 0)
         fun field(index: Int) = ((code[index] as ReferenceInstruction).reference as FieldReference).let { "${it.definingClass}->${it.name}" }
         val address = code.runningFold(0) { here, instruction -> here + instruction.codeUnits }
@@ -532,10 +541,20 @@ class UploadStoriesAtFullQualityHookTest {
         assertEquals("$what: the call hands that register as the upload", settings.upload, (code[at + 7] as RegisterRangeInstruction).startRegister + 3)
         assertEquals(
             "$what: the route to the share type",
-            listOf("${settings.holder.definingClass}->${settings.holder.name}", "${settings.shareType.definingClass}->${settings.shareType.name}"),
-            listOf(field(start + 1), field(start + 3)),
+            settings.route.let { listOf("${it.holder.definingClass}->${it.holder.name}", "${it.post.definingClass}->${it.post.name}", "${it.shareType.definingClass}->${it.shareType.name}") },
+            listOf(field(start + 1), field(start + 7), field(start + 9)),
         )
-        assertEquals("$what: no network settings hands the hook null", at, landing(start + 2))
+        assertEquals(
+            "$what: only the object the ingestion step puts there is read",
+            listOf(Opcode.INSTANCE_OF, Opcode.IF_NEZ, Opcode.CONST_4, Opcode.GOTO, Opcode.CHECK_CAST),
+            // A long method's goto may be written in its 16-bit form.
+            (2..6).map { code[start + it].opcode.let { opcode -> if (opcode == Opcode.GOTO_16) Opcode.GOTO else opcode } },
+        )
+        assertEquals("$what: tested and cast to it", List(2) { settings.route.carrier }, listOf(start + 2, start + 6).map { code[it].referenceText() })
+        assertEquals("$what: that object goes on to its post", start + 6, landing(start + 3))
+        assertEquals("$what: anything else hands the hook null", listOf(settings.scratch, 0), listOf((code[start + 4] as OneRegisterInstruction).registerA, (code[start + 4] as NarrowLiteralInstruction).narrowLiteral))
+        assertEquals("$what: straight away", at, landing(start + 5))
+        assertEquals("$what: and so does an object with no post", at, landing(start + 8))
 
         val ask = code[at] as Instruction35c
         assertEquals("$what: the size hook's arguments", listOf(settings.scratch, settings.size, settings.shortSide), listOf(ask.registerC, ask.registerD, ask.registerE))
@@ -995,8 +1014,9 @@ class UploadStoriesAtFullQualityHookTest {
     /**
      * Shaped like 454's `0K64.A01`: twelve locals and `this` past them, the server's transcode size read
      * with optInt into the register its range call to the transcoder hands the size in, and the upload
-     * from a field of `this`. The upload holds its network settings (`0Wua` on 454), whose class
-     * declares the share type, and a media source only one subclass of declares one, which the
+     * from a field of `this`. The method that builds the upload hands it an object holding only the post
+     * (`0ckL` on 460's 386614099), whose class declares the share type, and one that keeps a name beside
+     * it. The upload also holds a media source only one subclass of declares a share type, which the
      * transcoder tests for and the patch passes over.
      */
     private fun uploadSettingsClasses(
@@ -1004,12 +1024,13 @@ class UploadStoriesAtFullQualityHookTest {
         calls: Int = 1,
         sizeFromReply: Boolean = true,
         holders: Int = 1,
+        postOnly: Boolean = true,
         jumpsToCall: Boolean = false,
         busy: Boolean = false,
     ): List<ClassDef> {
         val instance = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value
         val picked = "Lfixture/PickedSource;"
-        val otherNetwork = "Lfixture/OtherNetwork;"
+        val namedPost = "Lfixture/NamedPost;"
         val parameters = listOf("Lfixture/Composer;", "Landroid/media/MediaFormat;", transcodeUpload, "F", "I", "I", "I", "Z", "Z")
         val call = "invoke-virtual/range {v2 .. v11}, $transcoder->A00(${parameters.joinToString("")})Ljava/util/ArrayList;"
         val optInt = "invoke-virtual {v1, v0}, Lorg/json/JSONObject;->optInt(Ljava/lang/String;)I"
@@ -1052,20 +1073,40 @@ class UploadStoriesAtFullQualityHookTest {
         fun field(owner: String, name: String, type: String) = ImmutableField(owner, name, type, instance, null, null, null)
         fun source(type: String, fields: List<ImmutableField>) =
             ImmutableClassDef(type, instance, mediaSource, null, null, null, fields, emptyList())
-        val networks = listOf("A0L" to uploadNetwork, "A0M" to otherNetwork).take(holders)
+        val states = listOf("A0B", "A0C").take(holders)
+        val init = AccessFlags.PUBLIC.value or AccessFlags.CONSTRUCTOR.value
+        fun empty(type: String) = method(type, "<init>", emptyList(), "V", 0, init, "invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n return-void")
+        val step = method(
+            stepper, "A02", listOf(pendingPost), transcodeUpload, 2, instance,
+            """
+                new-instance v0, $postState
+                invoke-direct {v0}, $postState-><init>()V
+                iput-object p1, v0, $postState->A00:$pendingPost
+                new-instance v1, $namedPost
+                invoke-direct {v1}, $namedPost-><init>()V
+                new-instance v0, $transcodeUpload
+                invoke-direct {v0}, $transcodeUpload-><init>()V
+                return-object v0
+            """,
+        )
+        fun state(type: String, vararg held: ImmutableField) =
+            ImmutableClassDef(type, instance, "Ljava/lang/Object;", listOf(renderState), null, null, held.toList(), listOf(empty(type)))
         return listOf(
             classDef(reply, listOf(settings), listOf(field(reply, "A00", transcoder), field(reply, "A03", transcodeUpload))),
             classDef(transcoder, listOf(builder)),
             classDef(
-                transcodeUpload, emptyList(),
+                transcodeUpload, listOf(empty(transcodeUpload)),
                 listOf(field(transcodeUpload, "A00", "Ljava/lang/String;"), field(transcodeUpload, "A02", mediaSource)) +
-                    networks.map { (name, type) -> field(transcodeUpload, name, type) },
+                    states.map { field(transcodeUpload, it, renderState) },
             ),
             ImmutableClassDef(mediaSource, AccessFlags.PUBLIC.value or AccessFlags.ABSTRACT.value, "Ljava/lang/Object;", null, null, null, emptyList(), emptyList()),
             source(picked, listOf(field(picked, "A00", "Ljava/lang/String;"))),
             source(sharedSource, listOf(field(sharedSource, "A00", "Ljava/lang/String;"), field(sharedSource, "A02", SHARE_TYPE))),
-            classDef(uploadNetwork, emptyList(), listOf(field(uploadNetwork, "A01", "Ljava/lang/String;"), field(uploadNetwork, "A02", SHARE_TYPE))),
-            classDef(otherNetwork, emptyList(), listOf(field(otherNetwork, "A00", SHARE_TYPE))),
+            classDef(stepper, listOf(step)),
+            ImmutableClassDef(renderState, AccessFlags.PUBLIC.value or AccessFlags.ABSTRACT.value or AccessFlags.INTERFACE.value, "Ljava/lang/Object;", null, null, null, emptyList(), emptyList()),
+            state(postState, *listOfNotNull(field(postState, "A00", pendingPost), if (postOnly) null else field(postState, "A01", "Ljava/lang/String;")).toTypedArray()),
+            state(namedPost, field(namedPost, "A00", pendingPost), field(namedPost, "A01", "Ljava/lang/String;")),
+            classDef(pendingPost, emptyList(), listOf(field(pendingPost, "A1v", "Ljava/lang/String;"), field(pendingPost, "A1w", SHARE_TYPE))),
         )
     }
 
@@ -1077,7 +1118,7 @@ class UploadStoriesAtFullQualityHookTest {
                 ImmutableMethodImplementation(total, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
+        mutable.addInstructions(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
         return ImmutableMethod.of(mutable)
     }
 
@@ -1103,7 +1144,10 @@ class UploadStoriesAtFullQualityHookTest {
         /** What the bitrate and frame rate hooks add before one return: their sixteen instructions, Instagram's return staying after them. */
         const val BITRATE_HOOK_SIZE = 16
 
-        /** What the size and frame rate hooks add before the transcoder call: the share type's four, then the two calls and the five around them. */
-        const val UPLOAD_SIZE_HOOK_SIZE = 11
+        /** From the upload to its share type: the copy, the object and its test, null and the way out, the cast, the post and its test, and the share type. */
+        const val SHARE_TYPE_ROUTE_SIZE = 10
+
+        /** What the size and frame rate hooks add before the transcoder call: the share type's ten, then the two calls and the five around them. */
+        const val UPLOAD_SIZE_HOOK_SIZE = SHARE_TYPE_ROUTE_SIZE + 7
     }
 }

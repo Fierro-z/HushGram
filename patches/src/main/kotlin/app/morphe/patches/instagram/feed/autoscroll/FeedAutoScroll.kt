@@ -5,11 +5,13 @@
 package app.morphe.patches.instagram.feed.autoscroll
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patches.instagram.feed.seekbar.COVER_REPORT
 import app.morphe.patches.instagram.media.resume.PLAYBACK_COMPLETED
 import app.morphe.patches.instagram.media.resume.PLAYBACK_LOOPING
+import app.morphe.patches.instagram.media.resume.loopingCallbacks
 import app.morphe.patches.instagram.media.taptoplay.FRAGMENT_ACTIVITY
 import app.morphe.patches.instagram.media.taptoplay.TOUCH as TAP_CLOCK
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -60,14 +62,14 @@ internal class FeedAutoScrollSites(
      * return's label, so a branch to the return runs it too. First thing in the touch dispatch, or
      * right after Tap to play's call when that's first, hands the activity and the event over.
      */
-    fun write(context: BytecodePatchContext) {
-        val playerClass = context.mutableClassDefBy(player)
+    fun write() {
+        val playerClass = mutableClassDefBy(player)
         playerClass.methods.single { it.isInstance() && it.name == looped && it.shape() == "(I)V" }
             .addInstructions(0, "invoke-static/range { p0 .. p1 }, $LOOPED_HOOK")
         playerClass.methods.single { it.isInstance() && it.name == ended && it.shape() == "()V" }
             .addInstructions(0, "invoke-static/range { p0 .. p0 }, $ENDED_HOOK")
 
-        val list = context.mutableClassDefBy(HOME_LIST)
+        val list = mutableClassDefBy(HOME_LIST)
         for (parameters in constructors) {
             val constructor = list.methods.single { it.name == "<init>" && it.parameterTypes.map(Any::toString) == parameters }
             for (at in constructor.returns().sortedDescending()) {
@@ -75,7 +77,7 @@ internal class FeedAutoScrollSites(
             }
         }
 
-        touchOf(context.mutableClassDefBy(FRAGMENT_ACTIVITY).methods)
+        touchOf(mutableClassDefBy(FRAGMENT_ACTIVITY).methods)
             .addInstructions(touchAt, "invoke-static/range { p0 .. p1 }, $TOUCH_HOOK")
     }
 }
@@ -83,10 +85,10 @@ internal class FeedAutoScrollSites(
 /**
  * Finds everything before anything changes:
  *
- * - the one instance method loading [PLAYBACK_LOOPING], IgVideoPlayerImpl's callback for a video
- *   starting over, and the one interface (int) call it makes, which tells the player's listener;
- * - the one instance method of that class loading [PLAYBACK_COMPLETED], its callback for a video that
- *   ended, and the one no-argument interface call it makes on that listener;
+ * - the one instance method loading [PLAYBACK_COMPLETED], IgVideoPlayerImpl's callback for a video that ended;
+ * - that class's one callback for a video starting over, which says [PLAYBACK_LOOPING], and the one
+ *   interface (int) call it makes, which tells the player's listener;
+ * - the one no-argument interface call the first makes on that listener;
  * - the one instance (int, int, boolean) method loading [COVER_REPORT], the feed video player
  *   IgFeedVideoPlayer's progress callback, whose class has to take the listener's calls and
  *   declare both of them itself, with nothing jumping back to their start;
@@ -96,22 +98,22 @@ internal class FeedAutoScrollSites(
  *
  * None of it may call the extension yet. Anything else is a build this patch hasn't seen, and it stops.
  */
-internal fun BytecodePatchContext.findFeedAutoScroll(): FeedAutoScrollSites {
-    val loopers = classesLoadingString(PLAYBACK_LOOPING).flatMap { classDef ->
+internal fun findFeedAutoScroll(): FeedAutoScrollSites {
+    val enders = classesLoadingString(PLAYBACK_COMPLETED).flatMap { classDef ->
         // Instance methods only: where Redex pools the string, the pool's own static method loads it too.
-        classDef.methods.filter { it.isInstance() && it.implementation != null && loadsString(it, PLAYBACK_LOOPING) }
+        classDef.methods.filter { it.isInstance() && it.implementation != null && loadsString(it, PLAYBACK_COMPLETED) }
     }
-    val looper = loopers.singleOrNull() ?: refuse("expected one method loading \"$PLAYBACK_LOOPING\", found ${loopers.size}")
+    val ender = enders.singleOrNull() ?: refuse("expected one method loading \"$PLAYBACK_COMPLETED\", found ${enders.size}")
+    val impl = classDefByOrNull(ender.definingClass) ?: refuse("this build has no ${ender.definingClass}")
+    val loopers = loopingCallbacks(impl)
+    val looper = loopers.singleOrNull()
+        ?: refuse("expected one method of ${impl.type} loading \"$PLAYBACK_LOOPING\", found ${loopers.size}")
     val loopCalls = looper.code().filter { it.opcode in INTERFACE_CALLS }.mapNotNull { it.method() }
         .filter { it.parameterTypes.map(Any::toString) == listOf("I") && it.returnType == "V" }.distinctBy(Any::toString)
     val loopCall = loopCalls.singleOrNull()
         ?: refuse("expected ${looper.definingClass}->${looper.name} to make one interface (int) call, found ${loopCalls.size}")
     val listener = loopCall.definingClass
 
-    val impl = classDefByOrNull(looper.definingClass) ?: refuse("this build has no ${looper.definingClass}")
-    val enders = impl.methods.filter { it.isInstance() && it.implementation != null && loadsString(it, PLAYBACK_COMPLETED) }
-    val ender = enders.singleOrNull()
-        ?: refuse("expected one method of ${impl.type} loading \"$PLAYBACK_COMPLETED\", found ${enders.size}")
     val endCalls = ender.code().filter { it.opcode in INTERFACE_CALLS }.mapNotNull { it.method() }
         .filter { it.definingClass == listener && it.parameterTypes.isEmpty() && it.returnType == "V" }.distinctBy(Any::toString)
     val endCall = endCalls.singleOrNull()
@@ -176,7 +178,7 @@ private fun Method.touchHookAt(): Int {
 }
 
 /** Whether [classDef], a class above it or an interface of any of them is [type]. */
-private fun BytecodePatchContext.takesCallsOf(classDef: ClassDef, type: String): Boolean {
+private fun takesCallsOf(classDef: ClassDef, type: String): Boolean {
     val seen = HashSet<String>()
     val pending = ArrayDeque(listOf(classDef.type))
     while (pending.isNotEmpty()) {

@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.reels.fastplay
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -65,10 +65,10 @@ class HideReelFastPlayLabelHookTest {
         val context = PatchContexts.of(classes())
         val stock = context.render().code()
 
-        val found = context.findFastPlayLabel()
+        val found = findFastPlayLabel()
         assertEquals("the draw's class", part, found.render.definingClass)
         assertEquals("the label builder's type", label, found.type)
-        context.hideFastPlayLabel(found)
+        hideFastPlayLabel(found)
 
         val patched = context.render().code()
         assertFiltered("fixture", patched, label)
@@ -91,7 +91,7 @@ class HideReelFastPlayLabelHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.hideFastPlayLabel(context.findFastPlayLabel()) }
+            val failure = assertThrows(expected, PatchException::class.java) { hideFastPlayLabel(findFastPlayLabel()) }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = classes.map { it.type }.flatMap { type -> context.mutableClassDefBy(type).methods }
                 .filter { method -> method.code().any { it.referenceText() == FAST_PLAY_LABEL } }
@@ -140,10 +140,10 @@ class HideReelFastPlayLabelHookTest {
         val stock = context.lockInvoke().code()
         val elsewhere = context.mutableClassDefBy(other).methods.single().code()
 
-        val found = context.findLockToasts()
+        val found = findLockToasts()
         assertEquals("the toasts found", listOf("invoke", "invoke"), found.map { it.method.name })
         assertEquals("the toasts' registers", listOf(2, 4), found.map { it.register })
-        context.hideLockToasts(found)
+        hideLockToasts(found)
 
         val shows = stock.indices.filter { stock[it].referenceText() == SHOW }
         assertEquals("stock shows", 3, shows.size)
@@ -161,14 +161,37 @@ class HideReelFastPlayLabelHookTest {
         val context = PatchContexts.of(lockClasses(shared = true))
         val stock = context.lockInvoke().code()
 
-        val found = context.findLockToasts()
+        val found = findLockToasts()
         assertEquals("one show for both toasts", listOf("invoke"), found.map { it.method.name })
         assertEquals("the toast's register", 2, found.single().register)
-        context.hideLockToasts(found)
+        hideLockToasts(found)
 
         val shows = stock.indices.filter { stock[it].referenceText() == SHOW }
         assertEquals("stock shows", 2, shows.size)
         assertHandedOver("invoke", stock, context.lockInvoke().code(), listOf(shows[0] to 2))
+    }
+
+    /**
+     * 460 locks a live replay's speed too, in a lambda of its own that picks between the same two messages and
+     * shows one toast (0Y3v.invoke on 386614099). Its show is handed over along with the reel's; a lambda with
+     * another message at the top isn't taken for it.
+     */
+    @Test
+    fun aLiveReplaysLockToastIsHandedOverToo() {
+        val context = PatchContexts.of(lockClasses(shared = true) + replay(0x7f131985))
+        val stock = listOf(lambda, replayed).associateWith { context.mutableClassDefBy(it).methods.single().code() }
+
+        val found = findLockToasts()
+        assertEquals("the toasts found", setOf(lambda, replayed), found.map { it.method.definingClass }.toSet())
+        hideLockToasts(found)
+        for (show in found) {
+            val type = show.method.definingClass
+            assertHandedOver(type, stock.getValue(type), context.mutableClassDefBy(type).methods.single().code(), listOf(show.at to show.register))
+        }
+
+        val another = PatchContexts.of(lockClasses(shared = true) + replay(0x7f131990))
+        val failure = assertThrows(PatchException::class.java) { findLockToasts() }
+        assertTrue("${failure.message}", failure.message!!.contains("expected one method showing a toast placed at gravity 0x31, found 2"))
     }
 
     /** A build whose lock toasts the patch can't read fails at patch time, saying what it found, before anything is written. */
@@ -182,7 +205,7 @@ class HideReelFastPlayLabelHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.hideLockToasts(context.findLockToasts()) }
+            val failure = assertThrows(expected, PatchException::class.java) { hideLockToasts(findLockToasts()) }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = classes.map { it.type }.flatMap { type -> context.mutableClassDefBy(type).methods }
                 .filter { method -> method.code().any { it.referenceText() == LOCK_TOAST } }
@@ -190,7 +213,7 @@ class HideReelFastPlayLabelHookTest {
         }
     }
 
-    /** In each declared build the lock toasts are found in one method and handed to the hook. */
+    /** In each declared build the reel's lock toasts and a live replay's are found and handed to the hook. */
     @Test
     fun eachDeclaredBuildHandsItsLockToastsOver() {
         val versions = AppCompatibilities.instagram().single().targets.mapNotNull { it.version }.toSet()
@@ -210,9 +233,10 @@ class HideReelFastPlayLabelHookTest {
     }
 
     /**
-     * Every class calling Toast.setGravity, read from [bundle]. The shows found are all in one method, and
-     * each shows a toast an instance call built from a Context and a string resource (`const` 0x7f..), as both
-     * lock messages are; each goes to the hook on its toast's register, and nothing else is written.
+     * Every class calling Toast.setGravity, read from [bundle]. The shows found are in two methods, the reel's
+     * lock (an `invoke()`) and a live replay's (an `invoke(Object)`), and each shows a toast an instance call
+     * built from a Context and a string resource (`const` 0x7f..), as both lock messages are; each goes to the
+     * hook on its toast's register, and nothing else is written.
      */
     private fun lockBuilds(bundle: File, label: String) {
         val placing = mutableMapOf<String, ClassDef>()
@@ -227,11 +251,12 @@ class HideReelFastPlayLabelHookTest {
         val classes = placing.values.toList()
         val context = PatchContexts.of(classes)
 
-        val found = context.findLockToasts()
-        assertTrue("$label: one or two shows, found ${found.size}", found.size in 1..2)
-        val method = found.map { it.method }.distinctBy { "${it.definingClass}->${it.name}" }.single()
-        val stock = method.code()
+        val found = findLockToasts()
+        val methods = found.map { it.method }.distinctBy { it.definingClass }
+        assertEquals("$label: the reel's lock and a live replay's", listOf(0, 1), methods.map { it.parameterTypes.size }.sorted())
+        val stocks = methods.associate { it.definingClass to it.code() }
         for (show in found) {
+            val stock = stocks.getValue(show.method.definingClass)
             val made = (show.at downTo 0).first { at ->
                 stock[at].opcode == Opcode.MOVE_RESULT_OBJECT && (stock[at] as OneRegisterInstruction).registerA == show.register
             }
@@ -242,15 +267,22 @@ class HideReelFastPlayLabelHookTest {
                 stock[at].opcode == Opcode.CONST && ((stock[at] as NarrowLiteralInstruction).narrowLiteral ushr 24) == 0x7f
             })
         }
-        context.hideLockToasts(found)
+        hideLockToasts(found)
 
-        val patched = context.mutableClassDefBy(method.definingClass).methods.single {
-            it.name == method.name && it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString)
-        }.code()
-        assertHandedOver("$label ${method.definingClass}->${method.name}", stock, patched, found.map { it.at to it.register })
+        for (method in methods) {
+            val patched = context.mutableClassDefBy(method.definingClass).methods.single {
+                it.name == method.name && it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString)
+            }.code()
+            assertHandedOver(
+                "$label ${method.definingClass}->${method.name}",
+                stocks.getValue(method.definingClass),
+                patched,
+                found.filter { it.method.definingClass == method.definingClass }.map { it.at to it.register },
+            )
+        }
         assertEquals(
             "$label: methods hooked",
-            1,
+            2,
             classes.map { it.type }.flatMap { context.mutableClassDefBy(it).methods }
                 .count { m -> m.code().any { it.referenceText() == LOCK_TOAST } },
         )
@@ -372,7 +404,29 @@ class HideReelFastPlayLabelHookTest {
         )
     }
 
+    /** A live replay's lock lambda: 0x7f131982 or [unlocked], picked by its argument, on one toast at the top. */
+    private fun replay(unlocked: Int): ClassDef {
+        val body = """
+            const v0, 0x7f131982
+            if-eqz p1, :make
+            const v0, 0x${unlocked.toString(16)}
+            :make
+            iget-object v4, p0, $replayed->context:Landroid/content/Context;
+            invoke-virtual {p0, v4, v0}, $lambda->make(Landroid/content/Context;I)Landroid/widget/Toast;
+            move-result-object v2
+            const/4 v3, 0x0
+            const/16 v1, 0x40
+            const/16 v0, 0x31
+            invoke-virtual {v2, v0, v3, v1}, $SET_GRAVITY
+            invoke-virtual {v2}, $SHOW
+            return-object v2
+        """
+        val flags = AccessFlags.PUBLIC.value or AccessFlags.FINAL.value
+        return classDef(replayed, listOf(method(replayed, "invoke", listOf("Ljava/lang/Object;"), "Ljava/lang/Object;", 7, flags, body)))
+    }
+
     private val lambda = "Lfixture/LockLambda;"
+    private val replayed = "Lfixture/ReplayLockLambda;"
     private val other = "Lfixture/OtherToast;"
 
     private fun BytecodePatchContext.lockInvoke(): Method = mutableClassDefBy(lambda).methods.single { it.name == "invoke" }
@@ -382,10 +436,10 @@ class HideReelFastPlayLabelHookTest {
         val classes = FixtureDex.withStringPools(bundle, loading.distinctBy { it.type })
         val context = PatchContexts.of(classes)
 
-        val found = context.findFastPlayLabel()
+        val found = findFastPlayLabel()
         val stock = found.render.code()
         assertEquals("$label: one label call", 1, stock.count { it.referenceText()?.let { text -> text.endsWith(")${found.type}") && text.startsWith(found.render.definingClass) } == true })
-        context.hideFastPlayLabel(found)
+        hideFastPlayLabel(found)
 
         val patched = context.mutableClassDefBy(found.render.definingClass).methods.single {
             it.name == found.render.name && it.parameterTypes.map(Any::toString) == found.render.parameterTypes.map(Any::toString)
@@ -506,7 +560,7 @@ class HideReelFastPlayLabelHookTest {
                 ImmutableMethodImplementation(total, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
+        mutable.addInstructions(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
         return ImmutableMethod.of(mutable)
     }
 

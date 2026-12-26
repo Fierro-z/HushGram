@@ -64,11 +64,11 @@ class StoryHoldSpeedHookTest {
     }
 
     /**
-     * On 459.0.0.47.68 (386513489) the hold handler is 04V1.FiG, pausing the viewer for long_pressed,
-     * which it asks a string pool for, only when the viewer's A1T says so, and reading the story's kind
-     * (ReelItem.A1I) before its scrubber, and its finger-up is 04V1.GUw. The story's MediaType is
-     * ReelItem.A0I, a switch on A1I: a posted story (kind 1) answers its media's type, kinds 4 to 6
-     * LIVE (#967). 458 named them 050Q.FoR, A1W, A1H, Gay and A0J.
+     * On 460.0.0.45.74 (386614099) the hold handler is 02OV.Fq1, pausing the viewer for long_pressed,
+     * which it asks a string pool for, only when the viewer's A1n says so, and asking the story's
+     * check on its kind (ReelItem.A1E on A1F) before its scrubber, and its finger-up is 02OV.Gdz. The
+     * story's MediaType is ReelItem.A0I, a switch on A1F: a posted story (kind 1) answers its media's
+     * type (#967). 459 named them 04V1.FiG, A1T, A1I, GUw and A0I, and compared the kind in place.
      */
     @Test
     fun theDeclaredBuildFindsTheHoldAndTheFingerUp() {
@@ -77,10 +77,10 @@ class StoryHoldSpeedHookTest {
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
                 val sites = builds(bundle, bundle.name)
-                if (version == "459.0.0.47.68") {
+                if (version == "460.0.0.45.74") {
                     assertEquals(
                         "${bundle.name}: the delegate, the hold, the finger-up, the kind, the media type and the check",
-                        listOf("LX/04V1;", "FiG", "GUw", "$STORY_ITEM->A1I", "$STORY_ITEM->A0I", "A1T"),
+                        listOf("LX/02OV;", "Fq1", "Gdz", "$STORY_ITEM->A1F", "$STORY_ITEM->A0I", "A1n"),
                         listOf(sites.pressClass, sites.press, sites.release, sites.typeField.short(),
                             "${sites.mediaType.definingClass}->${sites.mediaType.name}", sites.guard),
                     )
@@ -107,13 +107,13 @@ class StoryHoldSpeedHookTest {
         val bundles = versions.flatMap { version -> Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") } }
         assertTrue("no declared build has a fixture", bundles.isNotEmpty())
         for (bundle in bundles) {
-            val found = PatchContexts.of(classes(bundle)).findHoldSpeed()
+            val found = PatchContexts.of(classes(bundle)).let { _ -> findHoldSpeed() }
             val holders = FixtureDex.classesLoading(bundle, SCRUBBER_MARK)
             val context = PatchContexts.of(FixtureDex.withStringPools(bundle, holders))
             fun picked(parameters: List<String>, mark: String) = holders.flatMap { classDef ->
                 classDef.methods.filter { method ->
                     !AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" && method.parameters() == parameters &&
-                        context.loadsString(method, mark) && context.loadsString(method, SCRUBBER_MARK)
+                        PatchContexts.on(context) { loadsString(method, mark) } && PatchContexts.on(context) { loadsString(method, SCRUBBER_MARK) }
                 }
             }.map { "${it.definingClass}->${it.name}" }
             assertEquals("${bundle.name}: the hold's rule", listOf("${found.pressClass}->${found.press}"), picked(listOf("F", "F"), HOLD_PAUSE_REASON))
@@ -126,10 +126,10 @@ class StoryHoldSpeedHookTest {
     fun aSecondRunRefuses() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val context = PatchContexts.of(classes(bundle))
-        context.hookHoldSpeed(context.findHoldSpeed())
-        val failure = assertThrows(PatchException::class.java) { context.findHoldSpeed() }
+        hookHoldSpeed(findHoldSpeed())
+        val failure = assertThrows(PatchException::class.java) { findHoldSpeed() }
         assertTrue(failure.message, failure.message!!.contains("already calls $HOLD_SPEED"))
-        assertNull(context.findHoldSpeedOrWarn())
+        assertNull(findHoldSpeedOrWarn())
     }
 
     /** A build the hold can't be read on fails before anything is written, and the patch goes on without it. */
@@ -145,9 +145,9 @@ class StoryHoldSpeedHookTest {
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
             val before = classes.associate { c -> c.type to c.methods.sumOf { it.code().size } }
-            val failure = assertThrows(expected, PatchException::class.java) { context.findHoldSpeed() }
+            val failure = assertThrows(expected, PatchException::class.java) { findHoldSpeed() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
-            assertNull(expected, context.findHoldSpeedOrWarn())
+            assertNull(expected, findHoldSpeedOrWarn())
             val after = classes.associate { c -> c.type to context.classDefBy(c.type).methods.sumOf { it.code().size } }
             assertEquals("$expected: something was written", before, after)
         }
@@ -156,11 +156,11 @@ class StoryHoldSpeedHookTest {
     private fun builds(bundle: File, label: String): HoldSpeedSites {
         val classes = classes(bundle)
         val context = PatchContexts.of(classes)
-        val sites = context.findHoldSpeed()
+        val sites = findHoldSpeed()
         val delegate = classes.single { it.type == sites.pressClass }
         val stockPress = delegate.methods.single { it.name == sites.press && it.parameters() == sites.pressParameters }
         val stockRelease = delegate.methods.single { it.name == sites.release && it.parameters() == RELEASE }
-        context.hookHoldSpeed(sites)
+        hookHoldSpeed(sites)
 
         val hookedClass = context.mutableClassDefBy(sites.pressClass)
         val press = hookedClass.methods.single { it.name == sites.press && it.parameters() == sites.pressParameters }
@@ -234,28 +234,28 @@ class StoryHoldSpeedHookTest {
             assertTrue("$label: Instagram jumps onto the viewer's check, so onto the hooks", stockOnAsk > 0)
         }
 
-        // The media type: handed to the extension as soon as it's read, then compared as before.
+        // The story's check on its kind: its answer goes to the extension at once, then skips the scrubber as before.
         val scrub = code.indexOfFirst { it.reference() == HOLD_SPEED_SCRUBBER }
-        assertTrue("$label: the type is read after the pause", scrub > story + 4)
-        val read = code[scrub - 1]
-        assertEquals("$label: right after the story's type read", Opcode.IGET_OBJECT, read.opcode)
-        assertEquals("$label: of the type field", sites.typeField.short(), ((read as ReferenceInstruction).reference as FieldReference).short())
-        val type = (read as TwoRegisterInstruction).registerA
-        assertEquals("$label: the story handed over is the one whose type is read",
-            read.registerB, (code[story] as RegisterRangeInstruction).startRegister)
+        assertTrue("$label: the kind is asked after the pause", scrub > story + 4)
+        val asks = (code[scrub - 2] as ReferenceInstruction).reference as MethodReference
+        assertEquals("$label: of the story itself", "$STORY_ITEM Z 0", "${asks.definingClass} ${asks.returnType} ${asks.parameterTypes.size}")
+        assertEquals("$label: whose check reads the kind", listOf(sites.typeField.short()),
+            context.classDefBy(STORY_ITEM).methods.single { it.name == asks.name && it.parameterTypes.isEmpty() && it.returnType == "Z" }.code()
+                .filter { it.opcode == Opcode.IGET_OBJECT }.map { ((it as ReferenceInstruction).reference as FieldReference).short() })
+        assertEquals("$label: the story handed over is the one asked",
+            code[scrub - 2].firstRegister(), (code[story] as RegisterRangeInstruction).startRegister)
+        assertEquals("$label: right after its answer", Opcode.MOVE_RESULT, code[scrub - 1].opcode)
+        val type = (code[scrub - 1] as OneRegisterInstruction).registerA
         val handed = code[scrub] as RegisterRangeInstruction
-        assertEquals("$label: the type goes in", type, handed.startRegister)
+        assertEquals("$label: the answer goes in", type, handed.startRegister)
         assertEquals("$label: alone", 1, handed.registerCount)
-        assertEquals("$label: and comes back", Opcode.MOVE_RESULT_OBJECT, code[scrub + 1].opcode)
+        assertEquals("$label: and comes back", Opcode.MOVE_RESULT, code[scrub + 1].opcode)
         assertEquals("$label: to its register", type, (code[scrub + 1] as OneRegisterInstruction).registerA)
-        assertEquals("$label: as an Integer", Opcode.CHECK_CAST, code[scrub + 2].opcode)
-        assertEquals("$label: cast in place", type, (code[scrub + 2] as OneRegisterInstruction).registerA)
-        assertEquals("$label: Integer", "Ljava/lang/Integer;", ((code[scrub + 2] as ReferenceInstruction).reference as TypeReference).type)
-        assertEquals("$label: then the video type", Opcode.SGET_OBJECT, code[scrub + 3].opcode)
-        assertEquals("$label: and the compare", Opcode.IF_NE, code[scrub + 4].opcode)
+        assertEquals("$label: then a no skips the scrubber", Opcode.IF_EQZ, code[scrub + 2].opcode)
+        assertEquals("$label: on that answer", type, (code[scrub + 2] as OneRegisterInstruction).registerA)
 
         // Everything else is Instagram's, in its order, and every branch lands where it did.
-        val injected = setOf(0, story, story + 1, story + 2, story + 3, scrub, scrub + 1, scrub + 2)
+        val injected = setOf(0, story, story + 1, story + 2, story + 3, scrub, scrub + 1)
         val stock = stockPress.code()
         assertEquals("$label: ${sites.press} keeps its code",
             stock.filter { it.opcode != Opcode.NOP }.map { it.kind() },

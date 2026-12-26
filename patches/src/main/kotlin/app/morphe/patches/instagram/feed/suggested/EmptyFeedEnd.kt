@@ -5,14 +5,16 @@
 package app.morphe.patches.instagram.feed.suggested
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesCalling
 import app.morphe.patches.instagram.misc.extension.classesHolding
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
+import app.morphe.patches.instagram.misc.extension.loadingQuestion
 import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.extension.patchLog
 import app.morphe.patches.instagram.misc.extension.stringLoadedAt
@@ -61,7 +63,7 @@ internal const val FOLLOWING_FEED = "homecoming_following"
  * Writes [endEmptiedFeed] once for every patch that can take all of Home's posts out (Hide suggested
  * posts and Hide the home feed), so the flag's reads get one hook between them.
  */
-internal val emptiedFeedEndPatch = bytecodePatch {
+internal val emptiedFeedEndPatch = patch {
     dependsOn(instagramExtensionPatch)
 
     execute {
@@ -94,14 +96,14 @@ internal class FeedEnd(val adapter: String, val flag: FieldReference, val empty:
  * the loading row's work into a static method the builder calls, so the two are told apart, and a
  * class with several of either gives no candidate.
  */
-internal fun BytecodePatchContext.feedBuilders(): List<Triple<ClassDef, Method, Method>> =
+internal fun feedBuilders(): List<Triple<ClassDef, Method, Method>> =
     classesHolding(BUILD_MODELS).mapNotNull { classDef ->
         val builder = classDef.methods.singleOrNull { loadsString(it, BUILD_MODELS) }
         val shimmer = classDef.methods.singleOrNull { method -> method.implementation?.instructions?.any { (((it as? ReferenceInstruction)?.reference as? StringReference)?.string)?.isShimmerKey() == true } == true }
         if (builder == null || shimmer == null) null else Triple(classDef, builder, shimmer)
     }
 
-internal fun BytecodePatchContext.findFeedEnd(): FeedEnd {
+internal fun findFeedEnd(): FeedEnd {
     val found = feedBuilders()
     val (classDef, _, method) = found.singleOrNull()
         ?: refuse("expected one method holding $BUILD_MODELS and $SHIMMER_KEY, found ${found.size}")
@@ -137,7 +139,7 @@ internal fun BytecodePatchContext.findFeedEnd(): FeedEnd {
  * branch to the read with it, and the extension's [FEED_EMPTY_STUB] is filled with the feed's own
  * empty check ([tellFeedEmptiness]), so feedEnded knows whether the feed it answers for is empty.
  */
-internal fun BytecodePatchContext.endEmptiedFeed(end: FeedEnd) {
+internal fun endEmptiedFeed(end: FeedEnd) {
     var hooked = 0
     mutableClassDefBy(end.adapter).methods.forEach { method ->
         val code = method.implementation?.instructions?.toList() ?: return@forEach
@@ -164,9 +166,9 @@ internal fun BytecodePatchContext.endEmptiedFeed(end: FeedEnd) {
  * Fills the extension's [FEED_EMPTY_STUB] with the question the adapter asks its feed right after
  * reading the flag, so the extension can ask it too. Answers whether it did. A build where that
  * question or the stub can't be reached leaves the stub answering that it can't tell, with a
- * warning: Home still ends, and the report doesn't count it.
+ * note: Home still ends, and the report doesn't count it.
  */
-internal fun BytecodePatchContext.tellFeedEmptiness(end: FeedEnd): Boolean {
+internal fun tellFeedEmptiness(end: FeedEnd): Boolean {
     val empty = end.empty
     val feed = classDefByOrNull(empty.definingClass)
     var owner = feed
@@ -184,7 +186,7 @@ internal fun BytecodePatchContext.tellFeedEmptiness(end: FeedEnd): Boolean {
         }
     }
     if (!reachable || stub == null) {
-        patchLog.warning("Home feed end: ${if (stub == null) "$FEED_SUGGESTIONS has no $FEED_EMPTY_STUB(Object)I" else "$empty isn't public"}, so the report won't say when an emptied Home ended.")
+        patchLog.info("Home feed end: ${if (stub == null) "$FEED_SUGGESTIONS has no $FEED_EMPTY_STUB(Object)I" else "$empty isn't public"}, so the report won't say when an emptied Home ended.")
         return false
     }
     stub.addInstructions(
@@ -209,12 +211,14 @@ internal fun BytecodePatchContext.tellFeedEmptiness(end: FeedEnd): Boolean {
  * posts on the pages came in empty while a next page was still promised, and the row kept its
  * spinner under the card for good.
  */
-internal fun BytecodePatchContext.endFollowingAtItsCard() {
-    val (type, shows) = findLoadMoreRow().let { it.first.type to it.second }
-    val loading = classDefBy(type).methods.singleOrNull { it.name == "isLoading" && it.returnType == "Z" && it.parameterTypes.isEmpty() }
+internal fun endFollowingAtItsCard() {
+    val (row, shows) = findLoadMoreRow()
+    val type = row.type
+    val question = loadingQuestion(row)
+    val loading = row.methods.singleOrNull { it.name == question && it.returnType == "Z" && it.parameterTypes.isEmpty() }
         ?: refuse("$type has no isLoading()")
     val asked = (loading.ownQuestions(type) intersect shows.ownQuestions(type)).singleOrNull()
-        ?: refuse("$type->isLoading and ${shows.name} don't share one question")
+        ?: refuse("$type->${loading.name} and ${shows.name} don't share one question")
     val method = mutableClassDefBy(type).methods.single { it.name == shows.name && it.parameterTypes.map(CharSequence::toString) == shows.parameterTypes.map(CharSequence::toString) }
     val code = method.implementation!!.instructions.toList()
     val where = "$type->${shows.name}"
@@ -245,7 +249,7 @@ internal fun BytecodePatchContext.endFollowingAtItsCard() {
  * show check into a private method of its own taking the adapter (07bx.A00(07ca) on 386014758,
  * called from EZa), which is then the one that loads it.
  */
-internal fun BytecodePatchContext.findLoadMoreRow(): Pair<ClassDef, Method> {
+internal fun findLoadMoreRow(): Pair<ClassDef, Method> {
     val found = mutableListOf<Pair<ClassDef, Method>>()
     classesLoadingString(FOLLOWING_FEED).distinctBy { it.type }.forEach { classDef ->
         classDef.methods.forEach { method ->
@@ -280,15 +284,17 @@ internal class LoadingRow(val type: String, val name: String, val parameters: Li
  * that loses every post to the switches leaves that builder run once with the fetch still loading and
  * nothing to run it again, so the row stays for good. The builders are the methods
  * that ask the load more policy ([findLoadMoreRow]'s class, through the interface it implements)
- * isLoading(), then branch on the answer, then ask the adapter isEmpty(). Instagram 450 has two, one
- * for each of the contextual feed's adapters. One or two are taken, none or more fails.
+ * isLoading() ([loadingQuestion]), then branch on the answer, then ask the adapter isEmpty().
+ * Instagram 450 has two, one for each of the contextual feed's adapters. One or two are taken, none
+ * or more fails.
  */
-internal fun BytecodePatchContext.findLoadingRows(): List<LoadingRow> {
+internal fun findLoadingRows(): List<LoadingRow> {
     val policy = findLoadMoreRow().first
+    val question = loadingQuestion(policy) ?: refuse("${policy.type} has no isLoading()")
     val rows = mutableListOf<LoadingRow>()
     for (policyInterface in policy.interfaces) {
-        val asked = "$policyInterface->isLoading()Z"
-        classesCalling(policyInterface, "isLoading").forEach { classDef ->
+        val asked = "$policyInterface->$question()Z"
+        classesCalling(policyInterface, question).forEach { classDef ->
             classDef.methods.forEach { method ->
                 val code = method.implementation?.instructions?.toList() ?: return@forEach
                 code.indices.filter { code[it].calls(asked) }.forEach { call ->
@@ -323,7 +329,7 @@ internal fun BytecodePatchContext.findLoadingRows(): List<LoadingRow> {
  * loading row isn't drawn over an empty page. The builder still asks the adapter whether it's empty,
  * and nothing asks for another page.
  */
-internal fun BytecodePatchContext.endOlderPostsSpinner(rows: List<LoadingRow>) {
+internal fun endOlderPostsSpinner(rows: List<LoadingRow>) {
     // The later row first within a method, so an earlier index still holds.
     for (row in rows.sortedByDescending { it.at }) {
         val method = mutableClassDefBy(row.type).methods.single { it.name == row.name && it.parameterTypes.map(CharSequence::toString) == row.parameters }
@@ -343,12 +349,12 @@ internal fun BytecodePatchContext.endOlderPostsSpinner(rows: List<LoadingRow>) {
     }
 }
 
-/** [findLoadingRows] and [endOlderPostsSpinner], or a warning and Instagram's own spinner where a build has no such builder. */
-internal fun BytecodePatchContext.endOlderPostsSpinnerOrWarn() {
+/** [findLoadingRows] and [endOlderPostsSpinner], or a note and Instagram's own spinner where a build has no such builder. */
+internal fun endOlderPostsSpinnerOrWarn() {
     val rows = try {
         findLoadingRows()
     } catch (refused: PatchException) {
-        patchLog.warning("${refused.message}. An Older Posts page that loses every post keeps its loading row.")
+        patchLog.info("${refused.message}. An Older Posts page that loses every post keeps its loading row.")
         return
     }
     endOlderPostsSpinner(rows)

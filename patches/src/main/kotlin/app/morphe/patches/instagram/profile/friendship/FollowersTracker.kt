@@ -4,14 +4,18 @@
  */
 package app.morphe.patches.instagram.profile.friendship
 
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
-import app.morphe.patcher.patch.BytecodePatchContext
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import app.morphe.patches.instagram.download.pandoGetter
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
+import app.morphe.patches.instagram.misc.extension.IS_LOADING
+import app.morphe.patches.instagram.misc.extension.loadingQuestion
 import app.morphe.patches.instagram.misc.extension.patchLog
 import app.morphe.util.namedRegisters
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -41,9 +45,6 @@ internal const val FOLLOWING_COUNT = "following_count"
 internal const val IS_PRIVATE = "is_private"
 
 private const val BOOLEAN = "Ljava/lang/Boolean;"
-
-/** The one method Instagram keeps the name of on the follow list's pager, which tells the pager apart. */
-internal const val IS_LOADING = "isLoading"
 
 private const val INTEGER = "Ljava/lang/Integer;"
 
@@ -81,7 +82,7 @@ internal class OwnerLookup(
 
 /**
  * Finds, in the class of the follow list's row builder ([findFollowOrder]):
- * - the pager, its one public field whose interface declares [IS_LOADING];
+ * - the pager, its one public field whose interface has [loadingQuestion]'s answer, isLoading();
  * - whether it has more to load, the one other `()Z` method of that interface the row builder asks,
  *   which on 451 decides whether a Load more row goes at the end;
  * - the list owner's account, its one public [USER] field.
@@ -90,16 +91,19 @@ internal class OwnerLookup(
  * [USERNAME] ([pandoGetter]). Fails when any of them isn't there, there's more than one, or the
  * extension can't reach it, since that's an update this patch hasn't seen.
  */
-internal fun BytecodePatchContext.findFollowersParts(order: FollowOrder): FollowersParts {
+internal fun findFollowersParts(order: FollowOrder): FollowersParts {
     val builderClass = classDefBy(order.type)
     val builder = builderClass.methods.single {
         it.name == order.name && it.parameterTypes.map(CharSequence::toString) == order.parameters
     }
+    val asksLoading = mutableMapOf<String, String>()
     val pagers = builderClass.fields.filter { field ->
         if (AccessFlags.STATIC.isSet(field.accessFlags) || !AccessFlags.PUBLIC.isSet(field.accessFlags)) return@filter false
         val pager = classDefByOrNull(field.type) ?: return@filter false
-        AccessFlags.INTERFACE.isSet(pager.accessFlags) &&
-            pager.methods.any { it.name == IS_LOADING && it.parameterTypes.isEmpty() && it.returnType == "Z" }
+        if (!AccessFlags.INTERFACE.isSet(pager.accessFlags)) return@filter false
+        val question = loadingQuestion(pager) ?: return@filter false
+        asksLoading[pager.type] = question
+        true
     }
     val pager = pagers.singleOrNull()
         ?: refuse("expected ${order.type} to keep one public pager declaring $IS_LOADING(), found ${pagers.size}")
@@ -110,7 +114,7 @@ internal fun BytecodePatchContext.findFollowersParts(order: FollowOrder): Follow
         val called = instruction.methodReference() ?: return@mapNotNull null
         val onPager = (instruction.opcode == Opcode.INVOKE_INTERFACE || instruction.opcode == Opcode.INVOKE_INTERFACE_RANGE) &&
             called.definingClass == pager.type && called.parameterTypes.isEmpty() && called.returnType == "Z"
-        if (onPager && called.name != IS_LOADING) called.name else null
+        if (onPager && called.name != asksLoading[pager.type]) called.name else null
     }.distinct()
     val hasMore = asked.singleOrNull()
         ?: refuse("expected ${order.type}->${order.name} to ask its pager one question, found $asked")
@@ -144,7 +148,7 @@ internal fun BytecodePatchContext.findFollowersParts(order: FollowOrder): Follow
  * and those of the classes it keeps that keep a list data; null when the builder keeps no session or
  * no list data. Fails when the look-up isn't there or there's more than one.
  */
-private fun BytecodePatchContext.ownerLookup(builderClass: ClassDef): OwnerLookup? {
+private fun ownerLookup(builderClass: ClassDef): OwnerLookup? {
     val session = builderClass.instanceFields(USER_SESSION).singleOrNull() ?: return null
     val data = builderClass.instanceFields(FOLLOW_LIST_DATA).singleOrNull() ?: return null
     val kept = builderClass.fields.filter { !AccessFlags.STATIC.isSet(it.accessFlags) }.mapNotNull { classDefByOrNull(it.type) }
@@ -174,7 +178,7 @@ private fun BytecodePatchContext.ownerLookup(builderClass: ClassDef): OwnerLooku
  * the answer of a static `(UserSession)` call answering the class that call's on, handed what was
  * last read from a list data's String field.
  */
-private fun BytecodePatchContext.ownerLookupsIn(method: Method, session: FieldReference, data: FieldReference): List<OwnerLookup> {
+private fun ownerLookupsIn(method: Method, session: FieldReference, data: FieldReference): List<OwnerLookup> {
     val code = method.implementation?.instructions?.toList() ?: return emptyList()
     fun lastWrite(before: Int, register: Int) = (before - 1 downTo 0).firstOrNull { back ->
         code[back].opcode.setsRegister() && (code[back] as? OneRegisterInstruction)?.registerA == register
@@ -204,27 +208,27 @@ private fun BytecodePatchContext.ownerLookupsIn(method: Method, session: FieldRe
 }
 
 /**
- * The name of the user model's public getter loading [key], or null with a warning when there isn't
+ * The name of the user model's public getter loading [key], or null with a note when there isn't
  * exactly one: the follow dates or the filter it's for then leave the lists alone.
  */
-private fun BytecodePatchContext.optionalGetter(key: String, returns: String): String? = try {
+private fun optionalGetter(key: String, returns: String): String? = try {
     val getter = pandoGetter(PATCH, USER, key, returns)
     if (!AccessFlags.PUBLIC.isSet(getter.accessFlags)) refuse("$USER->${getter.name} isn't public")
     getter.name
 } catch (moved: PatchException) {
-    patchLog.warning("${moved.message}. Recent unfollowers goes in, and what reads $key leaves the lists alone.")
+    patchLog.info("${moved.message}. Recent unfollowers goes in, and what reads $key leaves the lists alone.")
     null
 }
 
 /**
- * The parts of Recent unfollowers, or null with a warning in the patch log when this build's list
+ * The parts of Recent unfollowers, or null with a note in the patch log when this build's list
  * doesn't match. It's a switch of its own, off to start, so a list that moved leaves it out rather
  * than the Following list switches or the profile label; settings then don't offer it.
  */
-internal fun BytecodePatchContext.followersPartsOrWarn(order: FollowOrder): FollowersParts? = try {
+internal fun followersPartsOrWarn(order: FollowOrder): FollowersParts? = try {
     findFollowersParts(order)
 } catch (moved: PatchException) {
-    patchLog.warning("${moved.message}. The Following list switches go in without Recent unfollowers.")
+    patchLog.info("${moved.message}. The Following list switches go in without Recent unfollowers.")
     null
 }
 
@@ -241,7 +245,7 @@ internal class FollowersStubs(
 ) {
     fun fill(found: FollowersParts) {
         // Each way out of a stub answering a Boolean returns on its own (see FriendshipStubs).
-        listHasMore.addInstructionsWithLabels(
+        listHasMore.addInstructions(
             0,
             """
                 check-cast p0, ${found.builder}
@@ -260,7 +264,7 @@ internal class FollowersStubs(
         // Answers an Object.
         val lookup = found.ownerLookup
         if (found.owner != null) {
-            listOwner.addInstructionsWithLabels(
+            listOwner.addInstructions(
                 0,
                 """
                     check-cast p0, ${found.builder}
@@ -277,7 +281,7 @@ internal class FollowersStubs(
                 listOwner.annotations, listOwner.hiddenApiRestrictions, ImmutableMethodImplementation(2, emptyList(), null, null),
             ).toMutable()
             extension.methods.add(widened)
-            widened.addInstructionsWithLabels(
+            widened.addInstructions(
                 0,
                 """
                     check-cast p0, ${found.builder}
@@ -297,7 +301,7 @@ internal class FollowersStubs(
                 """,
             )
         }
-        followerCount.addInstructionsWithLabels(
+        followerCount.addInstructions(
             0,
             """
                 check-cast p0, $userType
@@ -306,7 +310,7 @@ internal class FollowersStubs(
                 return-object p0
             """,
         )
-        username.addInstructionsWithLabels(
+        username.addInstructions(
             0,
             """
                 check-cast p0, $userType
@@ -316,7 +320,7 @@ internal class FollowersStubs(
             """,
         )
         found.followingCount?.let { getter ->
-            followingCount.addInstructionsWithLabels(
+            followingCount.addInstructions(
                 0,
                 """
                     check-cast p0, $userType
@@ -327,7 +331,7 @@ internal class FollowersStubs(
             )
         }
         found.isPrivate?.let { getter ->
-            isPrivate.addInstructionsWithLabels(
+            isPrivate.addInstructions(
                 0,
                 """
                     check-cast p0, $userType
@@ -340,7 +344,7 @@ internal class FollowersStubs(
     }
 }
 
-internal fun BytecodePatchContext.followersStubs(): FollowersStubs {
+internal fun followersStubs(): FollowersStubs {
     val extension = mutableClassDefBy(UNFOLLOWERS)
     fun stub(name: String, returns: String): MutableMethod = extension.methods.singleOrNull {
         it.name == name && it.returnType == returns && AccessFlags.STATIC.isSet(it.accessFlags) &&

@@ -63,6 +63,7 @@ import org.robolectric.util.ReflectionHelpers;
 import app.hushgram.extension.instagram.reels.FullScreenBars;
 import app.hushgram.extension.instagram.reels.ReelBlurBars;
 import app.hushgram.extension.instagram.reels.ReelSeekRoom;
+import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.shared.SettingsContextRule;
 import app.hushgram.extension.shared.diagnostics.HookStatus;
@@ -1325,6 +1326,7 @@ public class GlassTabBarTest {
 
             // A profile opened from the story goes after it in the container, and has the bar.
             View profile = new View(host.activity);
+            profile.setBackgroundColor(Color.WHITE);
             content.addView(profile, new FrameLayout.LayoutParams(full, full));
             host.frame();
             assertEquals("a screen over the story", View.VISIBLE, host.bar.getVisibility());
@@ -1332,6 +1334,18 @@ public class GlassTabBarTest {
             content.removeView(profile);
             host.frame();
             assertEquals("back on the story", View.INVISIBLE, host.bar.getVisibility());
+
+            // #1236: a clear, empty view or a strip left after the story is no screen over it.
+            FrameLayout clear = new FrameLayout(host.activity);
+            content.addView(clear, new FrameLayout.LayoutParams(full, full));
+            View strip = new View(host.activity);
+            strip.setBackgroundColor(Color.BLACK);
+            content.addView(strip, new FrameLayout.LayoutParams(full, host.dp(24)));
+            for (int i = 0; i < 4; i++) host.frame();
+            assertEquals("still hidden over the story", View.INVISIBLE, host.bar.getVisibility());
+            assertEquals(nav, GlassTabBar.navBarHeight(nav));
+            content.removeView(clear);
+            content.removeView(strip);
 
             content.removeView(story);
             host.frame();
@@ -1445,6 +1459,7 @@ public class GlassTabBarTest {
 
                     // A profile opened from the chat goes after it in the container, and has the bar.
                     View profile = new View(host.activity);
+                    profile.setBackgroundColor(Color.WHITE);
                     content.addView(profile, new FrameLayout.LayoutParams(full, full));
                     host.frame();
                     assertEquals("a screen over the chat", View.VISIBLE, host.bar.getVisibility());
@@ -1521,6 +1536,19 @@ public class GlassTabBarTest {
             for (int i = 0; i < 4; i++) host.frame();
             assertEquals("hidden over a story elsewhere", View.INVISIBLE, host.bar.getVisibility());
             assertSame(third, GlassTabBar.storyShownOnTop(host.root));
+
+            // A view that shows after the viewer leaves the bar up, and the report says so once for each one.
+            long before = HookStatus.count(FamilyNames.GLASS_TAB_BAR, GlassTabBar.COUNT_STORY_UNDER);
+            FrameLayout over = new FrameLayout(host.activity);
+            over.setBackgroundColor(Color.WHITE);
+            elsewhere.addView(over, new FrameLayout.LayoutParams(full, full));
+            for (int i = 0; i < 40; i++) host.frame();
+            assertEquals("a screen over the story has the bar", View.VISIBLE, host.bar.getVisibility());
+            assertEquals(before + 1, HookStatus.count(FamilyNames.GLASS_TAB_BAR, GlassTabBar.COUNT_STORY_UNDER));
+            elsewhere.removeView(over);
+            for (int i = 0; i < 40; i++) host.frame();
+            assertEquals("hidden once the story is on top again", View.INVISIBLE, host.bar.getVisibility());
+            assertEquals(before + 1, HookStatus.count(FamilyNames.GLASS_TAB_BAR, GlassTabBar.COUNT_STORY_UNDER));
         } finally {
             synchronized (ids) {
                 if (previous == null) ids.remove(GlassTabBar.STORY_ROOT);
@@ -1867,6 +1895,126 @@ public class GlassTabBarTest {
                 }
             }
         }
+    }
+
+    /** The names of Instagram's own bar styles, as its enum keeps them. */
+    private enum BarStyle { FLOATING, FIXED, FIXED_IN_FLOATING_POSITION }
+
+    /**
+     * #1187: on Instagram's choice with Glass tab bar off, Instagram trades its floating bar for a solid one on
+     * Reels and stops every screen above it, a black band under the reel. With Run Reels behind the tab bar on,
+     * the solid bar isn't asked for, the reel keeps the window's foot, and its caption sits above the bar with
+     * the pill's gap. It drops back over a reel opened from a post (bar hidden), with a bar of Instagram's that
+     * doesn't float, and with the switch off, where Instagram gets its solid bar too.
+     */
+    @Test
+    public void aReelRunsBehindInstagramsOwnFloatingBar() {
+        int barId = 0x7f0b0140, rootId = 0x7f0b0141, mediaId = 0x7f0b0143, infoId = 0x7f0b0144, styleId = 0x7f0b0145;
+        GlassTabBar.idForTests(GlassTabBar.TAB_BAR, barId);
+        GlassTabBar.idForTests(GlassTabBar.REELS_ROOT, rootId);
+        GlassTabBar.idForTests(GlassTabBar.REELS_TAB, 0x7f0b0142);
+        GlassTabBar.idForTests(GlassTabBar.REEL_MEDIA, mediaId);
+        GlassTabBar.idForTests(GlassTabBar.REEL_INFO, infoId);
+        GlassTabBar.idForTests(GlassTabBar.SCRUBBER, 0);
+        GlassTabBar.idForTests(GlassTabBar.REEL_FOOTERS, 0);
+        GlassTabBar.idForTests(PlainReelRoom.STYLE_TAG, styleId);
+        ActivityController<Activity> controller = Robolectric.buildActivity(Activity.class).setup();
+        try {
+            BaseSettings.PAUSED.save(false);
+            PauseForTests.resume();
+            Settings.GLASS_TAB_BAR.save(false);
+            Settings.GLASS_TAB_BAR_HIDE_ON_SCROLL.save(false);
+            Settings.GLASS_TAB_BAR_SLIDE.save(false);
+            Settings.GLASS_TAB_BAR_REELS_HIDE.save(GlassReelsHide.NEVER);
+            Settings.TAB_BAR_LAYOUT.save(app.hushgram.extension.instagram.reels.TabBarLayoutChoice.INSTAGRAM);
+            Settings.GLASS_TAB_BAR_REELS_BEHIND.save(false);
+            assertTrue("switch off: Instagram's solid bar", GlassTabBar.solidBarForReels(1));
+            Settings.GLASS_TAB_BAR_REELS_BEHIND.save(true);
+            assertFalse("the bar keeps floating", GlassTabBar.solidBarForReels(1));
+            assertFalse("a bar nobody asked to be solid", GlassTabBar.solidBarForReels(0));
+            for (app.hushgram.extension.instagram.reels.TabBarLayoutChoice layout
+                    : app.hushgram.extension.instagram.reels.TabBarLayoutChoice.values()) {
+                Settings.TAB_BAR_LAYOUT.save(layout);
+                assertEquals(layout + " keeps its own bar",
+                        layout != app.hushgram.extension.instagram.reels.TabBarLayoutChoice.INSTAGRAM, GlassTabBar.solidBarForReels(1));
+            }
+            Settings.TAB_BAR_LAYOUT.save(app.hushgram.extension.instagram.reels.TabBarLayoutChoice.INSTAGRAM);
+            // #1063: a floating glass pill that runs Reels behind itself keeps Instagram's bar floating too, so no
+            // screen gets the solid bar's margin and its black band under the reel. Docked, the glass leaves it.
+            Settings.GLASS_TAB_BAR.save(true);
+            Settings.GLASS_TAB_BAR_FLOAT.save(true);
+            assertFalse("the glass runs Reels behind its pill", GlassTabBar.solidBarForReels(1));
+            Settings.GLASS_TAB_BAR_FLOAT.save(false);
+            assertTrue("a docked glass bar", GlassTabBar.solidBarForReels(1));
+            Settings.GLASS_TAB_BAR_FLOAT.resetToDefault();
+            Settings.GLASS_TAB_BAR.save(false);
+
+            Activity activity = controller.get();
+            float density = activity.getResources().getDisplayMetrics().density;
+            FrameLayout root = new FrameLayout(activity);
+            FrameLayout viewer = new FrameLayout(activity);
+            viewer.setId(rootId);
+            root.addView(viewer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            FrameLayout column = new FrameLayout(activity);
+            viewer.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            swipeToANewReel(column, mediaId, infoId);
+            LinearLayout bar = new LinearLayout(activity);
+            bar.setId(barId);
+            bar.setTag(styleId, BarStyle.FLOATING);
+            int tall = Math.round(64 * density);
+            root.addView(bar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, tall, Gravity.BOTTOM));
+            activity.setContentView(root);
+            ShadowLooper.idleMainLooper();
+            View band = (View) ((View) viewer.findViewById(infoId).getParent()).getParent();
+
+            // Turned on in the settings, which close over the activity without a resume.
+            Settings.GLASS_TAB_BAR_REELS_BEHIND.save(false);
+            GlassTabBar.apply(activity);
+            assertNull("switch off", PlainReelRoom.of(bar));
+            Settings.GLASS_TAB_BAR_REELS_BEHIND.save(true);
+            GlassTabBar.settingsClosed(activity);
+            PlainReelRoom room = PlainReelRoom.of(bar);
+            assertNotNull("Instagram's floating bar isn't watched", room);
+            room.onPreDraw();
+            assertEquals("the reel runs to the window's foot", 0, ((ViewGroup.MarginLayoutParams) viewer.getLayoutParams()).bottomMargin);
+            int clear = PlainReelRoom.cover(bar) + Math.round(GlassTabBar.REELS_GAP_DP * density);
+            assertEquals("the caption clears the bar by the pill's gap", clear, raisedBy(band));
+            assertTrue("a seek bar, glow or blur leaves it to that", GlassTabBar.placesReels(bar));
+            assertTrue(GlassTabBar.reelsBehindThePlainBar());
+            room.onPreDraw();
+            assertEquals("once, not again each frame", clear, raisedBy(band));
+
+            bar.setVisibility(View.GONE);
+            room.onPreDraw();
+            assertEquals("a reel opened from a post is left as Instagram lays it out", 0, raisedBy(band));
+            bar.setVisibility(View.VISIBLE);
+            room.onPreDraw();
+            assertEquals(clear, raisedBy(band));
+
+            bar.setTag(styleId, BarStyle.FIXED_IN_FLOATING_POSITION);
+            room.onPreDraw();
+            assertEquals("a solid bar already has the reel stop above it", 0, raisedBy(band));
+            assertFalse(GlassTabBar.placesReels(bar));
+            bar.setTag(styleId, BarStyle.FLOATING);
+            Settings.GLASS_TAB_BAR_REELS_BEHIND.save(false);
+            room.onPreDraw();
+            assertEquals("switch off", 0, raisedBy(band));
+            assertFalse(GlassTabBar.reelsBehindThePlainBar());
+        } finally {
+            Settings.TAB_BAR_LAYOUT.resetToDefault();
+            Settings.GLASS_TAB_BAR_REELS_HIDE.resetToDefault();
+            Settings.GLASS_TAB_BAR_REELS_BEHIND.resetToDefault();
+            controller.pause().stop().destroy();
+            for (String name : new String[]{GlassTabBar.TAB_BAR, GlassTabBar.REELS_ROOT, GlassTabBar.REELS_TAB, GlassTabBar.REEL_MEDIA,
+                    GlassTabBar.REEL_INFO, GlassTabBar.SCRUBBER, GlassTabBar.REEL_FOOTERS, PlainReelRoom.STYLE_TAG}) {
+                GlassTabBar.idForTests(name, null);
+            }
+        }
+    }
+
+    /** How far up [band]'s content was moved: its scroll and its translation together. */
+    private static int raisedBy(View band) {
+        return band.getScrollY() - Math.round(band.getTranslationY());
     }
 
     /**
@@ -2469,6 +2617,53 @@ public class GlassTabBarTest {
         }
     }
 
+    /**
+     * Instagram's Dark mode switched on the living screen, with no restart: the pill hides the bar's own color, so
+     * it was made from the old theme's, and the icons kept the old theme's white on a pale pill. The pill follows
+     * the theme now, and the icons are drawn in the shade that reads on it, both ways. A pause still gives them
+     * Instagram's own look.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void aLiveDarkModeSwitchTurnsThePillAndItsIconsWithIt() throws Exception {
+        GlassTabBar.animationsOnForTests = false;
+        try (GlassHost host = new GlassHost(Color.WHITE, true, GlassHeight.STANDARD, false, false)) {
+            try {
+                host.nameIcons();
+                GlassTabBar.apply(host.activity);
+                host.frame();
+                assertIcons("light, as it went on", host, 0);
+                nightInPlace(host.activity, true);
+                host.frame();
+                assertEquals("the pill is made from the dark theme's", Color.BLACK,
+                        (int) ReflectionHelpers.<Integer>getField(host.glass(), "base"));
+                assertIcons("switched to dark", host, Color.WHITE);
+                nightInPlace(host.activity, false);
+                host.frame();
+                assertEquals(Color.WHITE, (int) ReflectionHelpers.<Integer>getField(host.glass(), "base"));
+                assertIcons("switched back to light", host, 0xff0c1014);
+                BaseSettings.PAUSED.save(true);
+                PauseForTests.pause(HushgramPause.Reason.SWITCH);
+                host.frame();
+                assertIcons("paused", host, 0);
+            } finally {
+                BaseSettings.PAUSED.save(false);
+                PauseForTests.resume();
+                nightInPlace(host.activity, false);
+            }
+        }
+    }
+
+    /** Lays Dark mode on [activity]'s own configuration in place, as Instagram does with no restart. */
+    @SuppressWarnings("deprecation") // Resources.updateConfiguration is how the change reaches a living screen.
+    private static void nightInPlace(Activity activity, boolean night) {
+        android.content.res.Resources resources = activity.getResources();
+        android.content.res.Configuration config = new android.content.res.Configuration(resources.getConfiguration());
+        config.uiMode = (config.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+                | (night ? android.content.res.Configuration.UI_MODE_NIGHT_YES : android.content.res.Configuration.UI_MODE_NIGHT_NO);
+        resources.updateConfiguration(config, resources.getDisplayMetrics());
+    }
+
     /** Every tab icon drawn in [color] through a layer of its own, or for 0 with no layer, as Instagram left it. */
     private static void assertIcons(String what, GlassHost host, int color) {
         for (int i = 0; i < host.bar.getChildCount(); i++) {
@@ -2595,6 +2790,36 @@ public class GlassTabBarTest {
             GlassScrollHide hide = ReflectionHelpers.getField(host.glass(), "scrollHide");
             assertNotNull(hide);
             assertNull("the slide-away takes over", ReflectionHelpers.getField(hide, "shrinker"));
+        }
+    }
+
+    /**
+     * Shrink the pill as you scroll under the liquid look (#1228): the whole liquid pill scales down with every tab
+     * kept, in place of the compact row, even with Keep the pill full size on.
+     */
+    @Test
+    @Config(sdk = 29, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void shrinkThePillAsYouScrollScalesTheLiquidPillToo() {
+        GlassTabBar.animationsOnForTests = false;
+        for (boolean keep : new boolean[]{false, true}) {
+            try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, false)) {
+                host.nameSearch(1);
+                host.bar.getChildAt(0).setSelected(true);
+                Settings.GLASS_TAB_BAR_LIQUID.save(true);
+                Settings.GLASS_TAB_BAR_KEEP_SIZE.save(keep);
+                Settings.GLASS_TAB_BAR_SHRINK_ON_SCROLL.save(true);
+                GlassTabBar.apply(host.activity);
+                host.frame();
+                GlassScrollHide hide = ReflectionHelpers.getField(host.glass(), "scrollHide");
+                assertNotNull("the scroll shrinks the liquid pill", hide);
+                GlassScrollHide.Shrinker shrinker = ReflectionHelpers.getField(hide, "shrinker");
+                assertSame(host.glass(), shrinker);
+                assertTrue(shrinker.shrink(true, true));
+                assertEquals(GlassTabBar.SHRUNK_SCALE, host.bar.getScaleX(), 0f);
+                assertEquals("no compact row", 0f, (float) ReflectionHelpers.getField(host.glass(), "compact"), 0f);
+                assertTrue(shrinker.shrink(false, true));
+                assertEquals(1f, host.bar.getScaleX(), 0f);
+            }
         }
     }
 
@@ -3092,6 +3317,24 @@ public class GlassTabBarTest {
         assertFalse(GlassTabBar.outlined());
         Settings.GLASS_TAB_BAR.save(false);
         assertTrue("with the glass tab bar off the row isn't there to count", GlassTabBar.outlined());
+    }
+
+    /** Dark grey highlight (#1257) starts off, the highlight as it always was, and turns it dark grey on either glass. */
+    @Test
+    public void theHighlightIsDarkGreyOnlyWithDarkGreyHighlightOn() {
+        try {
+            assertEquals(Boolean.FALSE, Settings.GLASS_TAB_BAR_DARK_BUBBLE.defaultValue);
+            Settings.GLASS_TAB_BAR.save(true);
+            assertEquals(0x40ffffff, GlassTabBar.highlight(Color.BLACK));
+            assertEquals(0x2a787880, GlassTabBar.highlight(Color.WHITE));
+            Settings.GLASS_TAB_BAR_DARK_BUBBLE.save(true);
+            assertEquals(GlassTabBar.DARK_BUBBLE, GlassTabBar.highlight(Color.BLACK));
+            assertEquals(GlassTabBar.LIGHT_GLASS_DARK_BUBBLE, GlassTabBar.highlight(Color.WHITE));
+            Settings.GLASS_TAB_BAR.save(false);
+            assertEquals("with the glass tab bar off the row isn't there to count", 0x40ffffff, GlassTabBar.highlight(Color.BLACK));
+        } finally {
+            Settings.GLASS_TAB_BAR_DARK_BUBBLE.resetToDefault();
+        }
     }
 
     /**
@@ -3978,6 +4221,52 @@ public class GlassTabBarTest {
         holder.addView(noPager);
         assertEquals(0, GlassTabBar.screensAboveTheBar(content, 0, 126, 0));
         assertEquals("no pager id, no sibling touched", 126, margin(noPager));
+    }
+
+    /**
+     * #1255, #989, #843: with Full screen Reels hiding the navigation bar, Instagram's solid bar on Reels counts the
+     * system's height for the bar it can't see (S22: 56 dp tabs and 42 px, 200 px), while the swipe pager's margin
+     * counts the bar as the window shows it, none (158 px). Taken for no margin of Instagram's, the pager stopped
+     * 158 px above the screen's foot, a black band under the reel. Short of the bar's height by no more than
+     * Instagram counts for an unseen bar, it's Instagram's margin; with the bar shown, or a screen of the content's
+     * own, only the bar's height is.
+     */
+    @Test
+    public void aSwipePagerKeptShortOfAHiddenNavigationBarRunsBehindThePillToo() {
+        Context context = RuntimeEnvironment.getApplication();
+        FrameLayout holder = new FrameLayout(context);
+        FrameLayout content = new FrameLayout(context);
+        View screen = withMargin(new View(context), 158);
+        content.addView(screen);
+        View pager = withMargin(new View(context), 158);
+        pager.setId(0x7f0b0001);
+        holder.addView(content);
+        holder.addView(pager);
+        float density = 2.8125f;
+        int unseen = GlassTabBar.unseenNavRoom(0, density);
+        assertEquals("24 dp, the most Instagram counts for a bar it can't see", 68, unseen);
+        assertEquals("a window showing its bar", 0, GlassTabBar.unseenNavRoom(135, density));
+        assertEquals("a window that can't say", 0, GlassTabBar.unseenNavRoom(-1, density));
+
+        assertEquals("the bar shown, the pager's margin isn't the bar's height", 0,
+                GlassTabBar.screensAboveTheBar(content, 0x7f0b0001, 200, 0, 0, new HashMap<>()));
+        assertEquals(158, margin(pager));
+        assertEquals("only the pager moved", 1,
+                GlassTabBar.screensAboveTheBar(content, 0x7f0b0001, 200, unseen, 0, new HashMap<>()));
+        assertEquals("floating, the pager runs to the foot", 0, margin(pager));
+        assertEquals("the content's own screens count the whole bar", 158, margin(screen));
+        assertEquals("settled", 0, GlassTabBar.screensAboveTheBar(content, 0x7f0b0001, 200, unseen, 0, new HashMap<>()));
+
+        withMargin(pager, 158);
+        assertEquals(1, GlassTabBar.screensAboveTheBar(content, 0x7f0b0001, 200, unseen, 230, new HashMap<>()));
+        assertEquals("docked, the pager stops at the pill's top", 230, margin(pager));
+        withMargin(pager, 120);
+        assertEquals("further short than an unseen bar is someone else's", 0,
+                GlassTabBar.screensAboveTheBar(content, 0x7f0b0001, 200, unseen, 0, new HashMap<>()));
+        assertEquals(120, margin(pager));
+        withMargin(pager, 190);
+        assertEquals("a docked pill already within reach is left there", 0,
+                GlassTabBar.screensAboveTheBar(content, 0x7f0b0001, 200, unseen, 190, new HashMap<>()));
     }
 
     /**
@@ -4969,6 +5258,76 @@ public class GlassTabBarTest {
         }
     }
 
+    /**
+     * #1209: from Android 17 a feed video on a SurfaceView under the floating pill is blurred in its own view, so the
+     * glass copies none of its frames and leaves its place clear for the live video, which keeps its HDR. Once the
+     * screen stops blurring, its regions come off and the copies of its frames start again (#144). A feed video takes
+     * no frosted tint: that's for a reel.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(sdk = 37, qualifiers = "en-rUS-w411dp-h891dp-xhdpi")
+    public void onAndroid17AFeedVideoUnderThePillIsBlurredInItsOwnViewAndNotCopied() {
+        GlassTabBar.animationsOnForTests = false;
+        SurfaceFrames.Copier previousCopier = SurfaceFrames.copier;
+        java.util.function.Predicate<SurfaceView> previousSurface = SurfaceFrames.hasSurface;
+        java.util.function.Predicate<View> previousBlurs = SurfaceBlur.screenBlurs;
+        SurfaceBlur.Watcher previousWatcher = SurfaceBlur.watcher;
+        AtomicInteger copies = new AtomicInteger();
+        boolean[] screenBlurs = {true};
+        SurfaceFrames.hasSurface = view -> true;
+        SurfaceFrames.copier = (view, into, done) -> {
+            copies.incrementAndGet();
+            into.eraseColor(Color.YELLOW);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> done.copied(true), 1);
+        };
+        SurfaceBlur.screenBlurs = view -> screenBlurs[0];
+        SurfaceBlur.watcher = (view, changed) -> () -> { };
+        BlurCheck.setForTests(true);
+        HookStatus.clear();
+        try (GlassHost host = new GlassHost(Color.BLACK, true, GlassHeight.STANDARD, false, true)) {
+            SurfaceView video = new SurfaceView(host.activity);
+            host.root.addView(video, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            GlassTabBar.apply(host.activity);
+            for (int i = 0; i < 3; i++) {
+                host.frame();
+                host.recordBackground();
+            }
+            host.frame();
+            assertFalse("blurred in its own view", video.getBlurRegions().isEmpty());
+            Object pill = host.bar.getBackground();
+            assertNull("its place is left clear", ReflectionHelpers.callInstanceMethod(pill, "frameOf",
+                    ReflectionHelpers.ClassParameter.from(View.class, video)));
+            int copied = copies.get();
+            for (int i = 0; i < 3; i++) {
+                ShadowLooper.idleMainLooper(SurfaceFrames.COPY_EVERY_MS * 2, java.util.concurrent.TimeUnit.MILLISECONDS);
+                host.frame();
+                host.recordBackground();
+            }
+            assertEquals("no frame of it is copied", copied, copies.get());
+            String report = String.join("\n", HookStatus.report());
+            assertTrue(report, report.contains(GlassTabBar.COUNT_VIDEO_SURFACE_BLURRED + " 1"));
+            assertFalse(report, report.contains(GlassTabBar.COUNT_REEL_SURFACE_BLURRED));
+
+            screenBlurs[0] = false;
+            for (int i = 0; i < 3; i++) {
+                ShadowLooper.idleMainLooper(SurfaceFrames.COPY_EVERY_MS * 2, java.util.concurrent.TimeUnit.MILLISECONDS);
+                host.frame();
+                host.recordBackground();
+            }
+            assertTrue("the screen won't blur: the regions come off", video.getBlurRegions().isEmpty());
+            assertTrue("and its frames are copied again", copies.get() > copied);
+            assertFalse("a feed video takes no frosted tint", (boolean) ReflectionHelpers.getField(pill, "reelUnblurred"));
+        } finally {
+            SurfaceFrames.copier = previousCopier;
+            SurfaceFrames.hasSurface = previousSurface;
+            SurfaceBlur.screenBlurs = previousBlurs;
+            SurfaceBlur.watcher = previousWatcher;
+            BlurCheck.setForTests(null);
+            HookStatus.clear();
+        }
+    }
+
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(sdk = 33)
@@ -5118,6 +5477,55 @@ public class GlassTabBarTest {
         assertTrue("a Reels tab tucked out of the bar", GlassTabBar.reelsKeepTheSlot(bar, reelsTab));
         reels.setSelected(false);
         assertFalse(GlassTabBar.reelsKeepTheSlot(bar, reelsTab));
+    }
+
+    /**
+     * #1063, #1210: a reel or video opened from a Home post plays in the Reels viewer Instagram puts on Home, and
+     * the floating pill now stays there ({@link app.hushgram.extension.instagram.reels.HomeReelPill}). With Home
+     * selected and the bar showing, that viewer gets the Reels tab's layout: with Run Reels behind the tab bar on
+     * it fills the screen behind the pill and only its caption, buttons and seek bar clear the slot; off, it stops
+     * at the slot. Before, the bar went away and the viewer ran to the bottom with nothing over it.
+     */
+    @Test
+    public void aHomePostsReelUnderTheKeptPillIsLaidOutAsOnTheReelsTab() {
+        Context context = RuntimeEnvironment.getApplication();
+        int reelsTab = 0x7f0b0c68;
+        int viewerId = 0x7f0b0010;
+        FrameLayout holder = new FrameLayout(context);
+        FrameLayout content = new FrameLayout(context);
+        View viewer = withMargin(new FrameLayout(context), 0);
+        viewer.setId(viewerId);
+        content.addView(viewer);
+        FrameLayout bar = new FrameLayout(context);
+        View home = new View(context);
+        home.setId(0x7f0b17ff);
+        View reels = new View(context);
+        reels.setId(reelsTab);
+        bar.addView(home);
+        bar.addView(reels);
+        home.setSelected(true);
+        holder.addView(content);
+        holder.addView(bar);
+        Map<View, Integer> given = new HashMap<>();
+        int slot = 126;
+        int nav = 63;
+        int gap = 21;
+
+        boolean keep = GlassTabBar.reelsKeepTheSlot(bar, reelsTab);
+        assertTrue("the kept pill holds its slot over Home", keep);
+        assertEquals("behind the pill the viewer keeps no margin", 0, GlassTabBar.reelsViewerMargin(keep, true, slot));
+        GlassTabBar.reelsAboveTheBar(holder, bar, viewerId, GlassTabBar.reelsViewerMargin(keep, true, slot), given);
+        assertEquals("the reel fills the screen behind the pill", 0, margin(viewer));
+        assertEquals("its controls clear the pill", slot + gap, GlassTabBar.reelsBandLift(keep, true, slot, nav, gap));
+
+        assertEquals(1, GlassTabBar.reelsAboveTheBar(holder, bar, viewerId, GlassTabBar.reelsViewerMargin(keep, false, slot), given));
+        assertEquals("with the switch off the viewer stops at the slot, as on the Reels tab", slot, margin(viewer));
+        assertEquals(gap, GlassTabBar.reelsBandLift(keep, false, slot, nav, gap));
+
+        bar.setVisibility(View.GONE);
+        boolean hidden = GlassTabBar.reelsKeepTheSlot(bar, reelsTab);
+        assertFalse("with the bar gone, as before, no slot is kept", hidden);
+        assertEquals("and the controls only clear the navigation bar", nav, GlassTabBar.reelsBandLift(hidden, true, slot, nav, gap));
     }
 
     /**
@@ -5554,7 +5962,7 @@ public class GlassTabBarTest {
                 swiped.add(swipeToANewReel(column, mediaId, infoId));
                 host.frame();
                 if (i == 0) {
-                    assertEquals("the caption's band was found", 1, ((Map<?, ?>) ReflectionHelpers.getField(host.glass(), "bands")).size());
+                    assertEquals("the caption's band was found", 1, bandsRemembered(host));
                 }
             }
             swiped.remove(swiped.size() - 1);
@@ -5568,7 +5976,7 @@ public class GlassTabBarTest {
                 }
             }
             assertEquals("reels swiped past and still held, of " + swiped.size(), 0, held);
-            assertTrue("bands remembered", ((Map<?, ?>) ReflectionHelpers.getField(host.glass(), "bands")).size() <= 1);
+            assertTrue("bands remembered", bandsRemembered(host) <= 1);
         } finally {
             GlassTabBar.idForTests(GlassTabBar.REELS_ROOT, null);
             GlassTabBar.idForTests(GlassTabBar.REEL_MEDIA, null);
@@ -5576,6 +5984,11 @@ public class GlassTabBarTest {
             GlassTabBar.idForTests(GlassTabBar.SCRUBBER, null);
             GlassTabBar.idForTests(GlassTabBar.REEL_FOOTERS, null);
         }
+    }
+
+    private static int bandsRemembered(GlassHost host) {
+        Object lift = ReflectionHelpers.getField(host.glass(), "reelLift");
+        return ((Map<?, ?>) ReflectionHelpers.getField(lift, "bands")).size();
     }
 
     /**

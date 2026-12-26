@@ -39,7 +39,7 @@ class QuickSendSwitchHookTest {
     }
 
     /**
-     * On every build the test's id is loaded six times, each load feeding one boolean read, one of
+     * On every build the test's id is loaded five times (six on 459), each load feeding one boolean read, one of
      * them in the long press on a post's Share button. Each read's answer goes through the hook right
      * after its move-result and comes back into the same register, and nothing else reads the id.
      */
@@ -49,12 +49,12 @@ class QuickSendSwitchHookTest {
             val label = "${build.parentFile.name}/${build.name}"
             val holders = holders(build)
             val loads = holders.sumOf { classDef -> classDef.methods.sumOf { method -> method.code().count { it.isTest() } } }
-            assertEquals("$label: loads of the test", 6, loads)
+            assertEquals("$label: loads of the test", 5, loads)
             val context = PatchContexts.of(holders)
-            val reads = context.findQuickSendTest()
+            val reads = findQuickSendTest()
             assertEquals("$label: one read for each load", loads, reads.size)
-            assertEquals("$label: reads in the long press", 1, reads.count { it.parameters == context.QUICK_SEND_PRESS && it.returnType == "V" })
-            context.answerFlagReads(reads, QUICK_SEND_ON)
+            assertEquals("$label: reads in the long press", 1, reads.count { it.parameters == QUICK_SEND_PRESS && it.returnType == "V" })
+            answerFlagReads(reads, QUICK_SEND_ON)
 
             var answered = 0
             for (holder in holders) {
@@ -80,14 +80,14 @@ class QuickSendSwitchHookTest {
                     }
                 }
             }
-            assertEquals("$label: reads answered", 6, answered)
+            assertEquals("$label: reads answered", 5, answered)
         }
     }
 
     @Test
     fun aBuildWithoutTheLongPressLeavesTheSwitchOut() {
         val holders = holders(builds().first())
-        val shape = PatchContexts.of(holders).QUICK_SEND_PRESS
+        val shape = PatchContexts.of(holders).let { _ -> QUICK_SEND_PRESS }
         val press = holders.single { classDef ->
             classDef.methods.any { method ->
                 method.returnType == "V" && method.parameterTypes.map(CharSequence::toString) == shape &&
@@ -95,15 +95,15 @@ class QuickSendSwitchHookTest {
             }
         }
         val context = PatchContexts.of(holders - press)
-        val thrown = assertThrows(PatchException::class.java) { context.findQuickSendTest() }
+        val thrown = assertThrows(PatchException::class.java) { findQuickSendTest() }
         assertTrue(thrown.message.orEmpty(), "long press" in thrown.message.orEmpty())
-        assertEquals(null, context.findQuickSendTestOrWarn())
+        assertEquals(null, findQuickSendTestOrWarn())
     }
 
     @Test
     fun noReadLeavesTheSwitchOut() {
-        assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).findQuickSendTest() }
-        assertEquals(null, PatchContexts.of(emptyList()).findQuickSendTestOrWarn())
+        assertThrows(PatchException::class.java) { PatchContexts.of(emptyList()).let { _ -> findQuickSendTest() } }
+        assertEquals(null, PatchContexts.of(emptyList()).let { _ -> findQuickSendTestOrWarn() })
     }
 
     private fun builds(): List<File> {

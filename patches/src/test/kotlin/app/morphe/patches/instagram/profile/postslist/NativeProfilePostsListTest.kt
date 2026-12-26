@@ -37,7 +37,7 @@ class NativeProfilePostsListTest {
             val original = tab.methods.single { it.name == "onResume" && it.parameterTypes.isEmpty() && it.returnType == "V" }
             val key = original.toString()
             val before = snapshot(tab.methods.filter { it.toString() != key })
-            context.tellOnResume()
+            tellOnResume()
             val methods = context.mutableClassDefBy(PROFILE_MEDIA_TAB).methods
             assertResumeHook(methods.single { it.toString() == key }, original.code())
             assertEquals("$name: the tab's other methods changed", before, snapshot(methods.filter { it.toString() != key }))
@@ -68,14 +68,14 @@ class NativeProfilePostsListTest {
     private fun reReadsResolve(bundle: File) {
         val classes = load(bundle) { types -> FixtureDex.classesAsRead(bundle, types) }
         val context = PatchContexts.of(classes.values + ExtensionDex.classDef(POSTS_LIST))
-        val found = context.findPostsTabResume()
+        val found = findPostsTabResume()
         val original = found.code()
-        context.tellOnResume()
+        tellOnResume()
         assertResumeHook(found, original)
     }
 
     private companion object {
-        val BUILDS = listOf(386513489)
+        val BUILDS = listOf(386614099)
         const val MEDIA = "Lcom/instagram/feed/media/Media;"
 
         /** The bundles of the builds the patches declare, as the other native tests read them. */

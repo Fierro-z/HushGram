@@ -8,7 +8,7 @@ import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -18,8 +18,8 @@ import app.morphe.patches.instagram.feed.ViewIdFixture
 import app.morphe.patches.instagram.media.taptoplay.CLIPS_PAUSE
 import app.morphe.patches.instagram.media.taptoplay.FRAGMENT_ACTIVITY
 import app.morphe.patches.instagram.media.taptoplay.REELS_PLAYER_PAUSE
+import app.morphe.patches.instagram.media.taptoplay.SINGLE_TAP_PAUSED
 import app.morphe.patches.instagram.media.taptoplay.TOUCH as TAP_CLOCK
-import app.morphe.patches.instagram.misc.extension.stringLoadedAt
 import app.morphe.patches.instagram.reels.speed.RESUME_PLAYER_TRACE
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -160,7 +160,7 @@ class ReelTapAndVolumeHookTest {
         assertEquals("every 452 build", Fixtures.BUILDS, bundles.size)
         for (bundle in bundles) {
             val name = if (bundle.extension == "apk") bundle.parentFile.name else bundle.name
-            val holders = (FixtureDex.classesLoading(bundle, CLIPS_PAUSE) + FixtureDex.classesLoading(bundle, REELS_PLAYER_PAUSE)).map { it.type }.toSet()
+            val holders = (FixtureDex.classesLoading(bundle, SINGLE_TAP_PAUSED) + FixtureDex.classesLoading(bundle, REELS_PLAYER_PAUSE)).map { it.type }.toSet()
             for ((read, classesOf) in listOf("copied" to FixtureDex::classes, "as read" to FixtureDex::classesAsRead)) {
                 val what = "$name ($read)"
                 val classes = classesOf(bundle, holders).values
@@ -169,7 +169,7 @@ class ReelTapAndVolumeHookTest {
                 val originals = classes.flatMap { context.mutableClassDefBy(it.type).methods }
                     .filter { it.implementation != null }.associateWith(::NeutralNativePath)
 
-                val site = context.findReelTapSite()
+                val site = findReelTapSite()
                 assertEquals("$what: three borrowed locals", 3, site.scratch.distinct().size)
                 assertTrue("$what: the borrowed locals fit an invoke", site.scratch.all { it in 0..15 })
                 context.apply { applyReelTap(site) }
@@ -181,9 +181,12 @@ class ReelTapAndVolumeHookTest {
                 val tap = asking.single()
                 val code = tap.code()
                 val ask = code.indexOfFirst { it.referenceText() == MUTE_INSTEAD_OF_PAUSE }
-                // 456.1 asks Redex's string pool for it, so the pool call's move-result sits right before the hook.
-                val load = if (code[ask - 1].opcode == Opcode.MOVE_RESULT_OBJECT) ask - 2 else ask - 1
-                assertEquals("$what: right after the load of the pause string", CLIPS_PAUSE, context.stringLoadedAt(code, load))
+                // 460 dropped the pause path's string: the hook goes right after the static the path reads
+                // first, which the one branch past the tap's resume lands on.
+                assertEquals("$what: right after the pause path's first read", Opcode.SGET_OBJECT, code[ask - 1].opcode)
+                assertEquals("$what: the resume before it returns", Opcode.RETURN_VOID, code[ask - 2].opcode)
+                assertTrue("$what: the resume before it", code[ask - 3].referenceText()!!.let { it.startsWith("${tap.definingClass}->") && it.endsWith("(ZJ)V") })
+                assertTrue("$what: nothing goes to that read", ask - 1 in tap.jumpTargets())
                 // 453's toggle takes a boolean after the reason, true from every audio button, so the hook loads it too.
                 val withFlag = site.toggle.parameterTypes.size == 2
                 val mute = muteLength + if (withFlag) 1 else 0
@@ -220,7 +223,7 @@ class ReelTapAndVolumeHookTest {
             val classes = listOf(activity(tapClock = tapClock))
             val context = PatchContexts.of(classes)
             val original = context.touch().code().map { it.describe() }
-            val touch = context.findPlayIconTouch()
+            val touch = findPlayIconTouch()
             assertNotNull(what, touch)
             context.apply { applyPlayIconTouch(touch!!) }
 
@@ -243,7 +246,7 @@ class ReelTapAndVolumeHookTest {
         )
         for ((classes, what) in cases) {
             val context = PatchContexts.of(classes)
-            assertEquals(what, null, context.findPlayIconTouch())
+            assertEquals(what, null, findPlayIconTouch())
             for (original in classes) {
                 val now = context.mutableClassDefBy(original.type).methods.associateBy { it.key() }
                 for (method in original.methods) {
@@ -272,7 +275,7 @@ class ReelTapAndVolumeHookTest {
             for (tapClock in listOf(false, true)) {
                 val what = "$name (${if (tapClock) "after TapClock" else "alone"})"
                 val context = PatchContexts.of(FixtureDex.classes(bundle, setOf(FRAGMENT_ACTIVITY)).values)
-                val touch = context.findPlayIconTouch()
+                val touch = findPlayIconTouch()
                 assertNotNull("$what: the touch", touch)
                 if (tapClock) context.touch().addInstructions(0, "invoke-static/range { p0 .. p1 }, $TAP_CLOCK")
                 val original = context.touch().code().map { it.describe() }
@@ -487,7 +490,7 @@ class ReelTapAndVolumeHookTest {
                 val originals = classes.filter { it.type in holders }.flatMap { context.mutableClassDefBy(it.type).methods }
                     .filter { it.implementation != null }.associateWith(::NeutralNativePath)
 
-                val site = context.findVolumeSite()
+                val site = findVolumeSite()
                 assertTrue("$what: the borrowed locals fit an invoke", site.scratch.distinct().size == 3 && site.scratch.all { it in 0..15 })
                 context.apply { applyKeepMuted(site) }
 
@@ -660,7 +663,7 @@ class ReelTapAndVolumeHookTest {
     }
 
     /**
-     * A build where the speaker can't be wired leaves it out with a warning instead of failing the patch,
+     * A build where the speaker can't be wired leaves it out with a note instead of failing the patch,
      * so the tap and the volume keys still go in, and nothing is changed for it.
      */
     @Test
@@ -712,14 +715,14 @@ class ReelTapAndVolumeHookTest {
                     else -> emptyList()
                 }
             } } }.filter { it.startsWith("L") }
-            val wanted = (FixtureDex.classesLoading(bundle, CLIPS_PAUSE) + controllers + FixtureDex.classesLoading(bundle, VOLUME_FAILED) +
+            val wanted = (FixtureDex.classesLoading(bundle, SINGLE_TAP_PAUSED) + controllers + FixtureDex.classesLoading(bundle, VOLUME_FAILED) +
                 FixtureDex.classesLoading(bundle, RESUME_PLAYER_TRACE)).map { it.type }.toSet() + named
             for ((read, classesOf) in listOf("copied" to FixtureDex::classes, "as read" to FixtureDex::classesAsRead)) {
                 val what = "$name ($read)"
                 val context = PatchContexts.of(classesOf(bundle, wanted).values + ExtensionDex.classDef(REEL_TAP_AND_VOLUME))
-                val tap = context.findReelTapSite()
-                val volume = context.findVolumeSite()
-                val site = context.findSpeakerSite(tap, volume)
+                val tap = findReelTapSite()
+                val volume = findVolumeSite()
+                val site = findSpeakerSite(tap, volume)
                 assertNotNull("$what: the speaker's site", site)
                 assertTrue("$what: the extension can read the sound one way", site!!.playerOpen || site.sessionOpen)
                 val resumeLength = site.resume.code().size
@@ -1071,7 +1074,7 @@ class ReelTapAndVolumeHookTest {
                 ImmutableMethodImplementation(total, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.trimIndent())
+        mutable.addInstructions(0, body.trimIndent())
         return ImmutableMethod.of(mutable)
     }
 

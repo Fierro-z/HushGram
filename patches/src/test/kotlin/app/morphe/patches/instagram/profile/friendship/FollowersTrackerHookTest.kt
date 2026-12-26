@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.profile.friendship
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
@@ -29,7 +29,9 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import app.morphe.patches.instagram.misc.extension.IS_LOADING
 import app.morphe.patches.instagram.misc.extension.NAMED_USER as USER
+import app.morphe.patches.instagram.misc.extension.loadingQuestion
 
 /** Recent unfollowers (#208): the follow list's pager, its owner and the user's count and username, read with no request. */
 class FollowersTrackerHookTest {
@@ -53,7 +55,7 @@ class FollowersTrackerHookTest {
     @Test
     fun thePartsAreTheBuildersPagerAndOwner() {
         val context = PatchContexts.of(standIns())
-        val found = context.findFollowersParts(order())
+        val found = findFollowersParts(order())
         assertEquals("$BUILDER->pager:$PAGER", found.pager.toString())
         assertEquals("hasMore", found.hasMore)
         assertEquals("$BUILDER->owner:$USER", found.owner.toString())
@@ -62,7 +64,7 @@ class FollowersTrackerHookTest {
         assertEquals("following", found.followingCount)
         assertEquals("locked", found.isPrivate)
 
-        context.followersStubs().fill(found)
+        followersStubs().fill(found)
         val extension = context.mutableClassDefBy(UNFOLLOWERS).methods
         fun reads(stub: String) = extension.single { it.name == stub }.implementation!!.instructions
             .mapNotNull { (it as? ReferenceInstruction)?.reference?.toString() }
@@ -79,11 +81,11 @@ class FollowersTrackerHookTest {
     @Test
     fun aBuildWithoutTheFollowingCountOrPrivacyKeepsTheRest() {
         val context = PatchContexts.of(standIns(extras = false))
-        val found = context.findFollowersParts(order())
+        val found = findFollowersParts(order())
         assertEquals(null, found.followingCount)
         assertEquals(null, found.isPrivate)
 
-        context.followersStubs().fill(found)
+        followersStubs().fill(found)
         val extension = context.mutableClassDefBy(UNFOLLOWERS).methods
         for (stub in listOf("followingCount", "isPrivate")) {
             val reads = extension.single { it.name == stub }.implementation!!.instructions
@@ -113,7 +115,7 @@ class FollowersTrackerHookTest {
     @Test
     fun aBuilderWithoutTheOwnerLooksItUpAsItsConfigDoes() {
         val context = PatchContexts.of(standIns(ownerField = false, lookups = 1))
-        val found = context.findFollowersParts(order())
+        val found = findFollowersParts(order())
         assertEquals(null, found.owner)
         val lookup = found.ownerLookup!!
         assertEquals("$BUILDER->session:$USER_SESSION", lookup.session.toString())
@@ -122,7 +124,7 @@ class FollowersTrackerHookTest {
         assertEquals("$CACHE->forSession($USER_SESSION)$CACHE", lookup.cache.toString())
         assertEquals("$CACHE->byId($STRING)$USER", lookup.byId.toString())
 
-        context.followersStubs().fill(found)
+        followersStubs().fill(found)
         val stub = context.mutableClassDefBy(UNFOLLOWERS).methods.single { it.name == "listOwner" }
         val reads = stub.implementation!!.instructions.mapNotNull { (it as? ReferenceInstruction)?.reference?.toString() }
         val wanted = listOf(lookup.data, lookup.id, lookup.session, lookup.cache, lookup.byId).map { it.toString() }
@@ -161,17 +163,17 @@ class FollowersTrackerHookTest {
         val builder = builderClass.methods.single { it.loads(FOLLOW_LIST_ADDED) }
         val wanted = builderClass.fields.map { it.type }.filter { it.startsWith("L") }.toSet() + USER + FixtureDex.models(bundle).userCache +
             FOLLOW_LIST_DATA
-        val classes = (listOf(builderClass) + FixtureDex.classes(bundle, wanted).values + ExtensionDex.classDef(UNFOLLOWERS))
+        val classes = (listOf(builderClass) + FixtureDex.classes(bundle, wanted).values + FixtureDex.loadMoreState(bundle) + ExtensionDex.classDef(UNFOLLOWERS))
             .map { ImmutableClassDef.of(it) }.distinctBy { it.type }
         val context = PatchContexts.of(classes)
         val order = FollowOrder(builderClass.type, builder.name, builder.parameterTypes.map(CharSequence::toString), 0, 0, 0,
             ImmutableFieldReference(builderClass.type, "binder", OBJECT))
 
-        val found = context.findFollowersParts(order)
+        val found = findFollowersParts(order)
         val pager = classes.single { it.type == found.pager.type }
         assertTrue("$label: the pager is an interface", AccessFlags.INTERFACE.isSet(pager.accessFlags))
         assertTrue("$label: it declares what's asked", pager.methods.any { it.name == found.hasMore && it.returnType == "Z" })
-        assertNotEquals("$label: whether there's more, not whether it's loading", IS_LOADING, found.hasMore)
+        assertNotEquals("$label: whether there's more, not whether it's loading", loadingQuestion(pager), found.hasMore)
         val lookup = found.ownerLookup
         if (found.owner != null) {
             assertEquals("$label: the owner", USER, found.owner!!.type)
@@ -186,7 +188,7 @@ class FollowersTrackerHookTest {
             assertTrue("$label: the following count (#847)", found.followingCount != null)
             assertTrue("$label: whether it's private (#847)", found.isPrivate != null)
         }
-        context.followersStubs().fill(found)
+        followersStubs().fill(found)
     }
 
     private fun Method.loads(value: String) = implementation?.instructions?.any {
@@ -195,9 +197,9 @@ class FollowersTrackerHookTest {
 
     private fun assertRefused(classes: List<ClassDef>, why: String) {
         val context = PatchContexts.of(classes)
-        val refusal = assertThrows(PatchException::class.java) { context.findFollowersParts(order()) }
+        val refusal = assertThrows(PatchException::class.java) { findFollowersParts(order()) }
         assertTrue(refusal.message, refusal.message!!.startsWith("$PATCH: ") && why in refusal.message!!)
-        assertEquals(null, context.followersPartsOrWarn(order()))
+        assertEquals(null, followersPartsOrWarn(order()))
     }
 
     private companion object {
@@ -329,7 +331,7 @@ class FollowersTrackerHookTest {
                         type, name, parameters.map { ImmutableMethodParameter(it, null, null) }, returns, flags, null, null,
                         ImmutableMethodImplementation(registers, emptyList(), null, null),
                     ),
-                ).apply { addInstructionsWithLabels(0, body.trimIndent()) },
+                ).apply { addInstructions(0, body.trimIndent()) },
             )
         }
 

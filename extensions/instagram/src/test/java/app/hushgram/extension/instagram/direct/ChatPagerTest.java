@@ -8,6 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -26,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.ViewAnimator;
+import androidx.recyclerview.widget.RecyclerView;
 
 import com.instagram.ui.widget.loadmore.LoadMoreButton;
 
@@ -217,6 +219,7 @@ public class ChatPagerTest {
     public void restore() {
         if (screen != null) ChatPager.closed(screen.fragment);
         MessagesLock.idsForTests = null;
+        GlassChat.idsForTests = null;
         ChatPager.iconsForTests = null;
         Settings.JUMP_IN_CHAT.resetToDefault();
         Settings.EXPORT_CHAT.resetToDefault();
@@ -1010,6 +1013,173 @@ public class ChatPagerTest {
         ChatPager.Loader loader = new ChatPager.Loader(windowed, 0, 3);
         run(loader);
         assertEquals("it read back to the first message", total - window, newest[0]);
+    }
+
+    /** A list of messages by the name the pager looks for, with an adapter only when it has one. */
+    public static final class MessageList extends RecyclerView {
+        private final int rows;
+
+        MessageList(int rows) {
+            super(RuntimeEnvironment.getApplication());
+            this.rows = rows;
+        }
+
+        public Rows getAdapter() {
+            return rows < 0 ? null : new Rows();
+        }
+
+        public final class Rows {
+            public int getItemCount() {
+                return rows;
+            }
+        }
+    }
+
+    private static <T extends View> T sized(ViewGroup parent, T view, int height) {
+        parent.addView(view);
+        view.layout(0, 0, 1000, height);
+        return view;
+    }
+
+    /**
+     * 459 can keep a second message list in a chat, with no adapter. As the bigger one it was the list
+     * the export read, so it sat at 0 messages and gave up (#1151).
+     */
+    @Test public void theListWithTheMessagesIsReadAndNotABiggerEmptyOne() {
+        FrameLayout chat = new FrameLayout(RuntimeEnvironment.getApplication());
+        MessageList messages = sized(chat, new MessageList(20), 1500);
+        sized(chat, new MessageList(-1), 2000);
+        sized(chat, new MessageList(0), 2100);
+        assertSame(messages, ChatPager.ListSource.find(chat));
+    }
+
+    /** Above the chat's own view only Instagram's message list on screen counts, never the inbox's list behind the chat. */
+    @Test public void aMessageListOutsideTheChatsViewIsFoundByItsId() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().visible().get();
+        int id = View.generateViewId();
+        Map<String, Integer> ids = new HashMap<>();
+        ids.put(GlassChat.MESSAGE_LIST, id);
+        GlassChat.idsForTests = ids;
+        FrameLayout window = new FrameLayout(activity);
+        activity.setContentView(window);
+        FrameLayout chat = new FrameLayout(activity);
+        window.addView(chat);
+        MessageList empty = sized(chat, new MessageList(-1), 2000);
+        sized(window, new MessageList(300), 2300);
+        MessageList hidden = sized(window, new MessageList(40), 2200);
+        hidden.setId(id);
+        hidden.setVisibility(View.GONE);
+        assertSame("nothing but the inbox around it", empty, ChatPager.ListSource.find(chat));
+
+        MessageList messages = sized(window, new MessageList(20), 1500);
+        messages.setId(id);
+        assertSame(messages, ChatPager.ListSource.find(chat));
+    }
+
+    /**
+     * #1151: Instagram 460 draws some chats' messages in a Compose list and hides the old one, with no adapter. The
+     * hidden list isn't taken, so a jump or an export says at once that it found the chat's messages nowhere.
+     */
+    @Test public void aChatDrawnInTheComposeListGivesNoListToRead() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().visible().get();
+        int listId = View.generateViewId();
+        int lazyId = View.generateViewId();
+        Map<String, Integer> ids = new HashMap<>();
+        ids.put(GlassChat.MESSAGE_LIST, listId);
+        ids.put(GlassChat.LAZY_LIST, lazyId);
+        GlassChat.idsForTests = ids;
+        FrameLayout chat = new FrameLayout(activity);
+        activity.setContentView(chat);
+        MessageList hidden = sized(chat, new MessageList(-1), 2000);
+        hidden.setId(listId);
+        hidden.setVisibility(View.GONE);
+        assertSame("with no Compose list, the hidden one as before", hidden, ChatPager.ListSource.find(chat));
+
+        FrameLayout lazy = sized(chat, new FrameLayout(activity), 2000);
+        lazy.setId(lazyId);
+        assertNull(ChatPager.ListSource.find(chat));
+    }
+
+    /** Instagram 460's snapshot of the Compose list's rows: the keys in A00, the rows in A01, as its dex has them. */
+    static final class RowSnapshot {
+        final List<String> A00;
+        final List<Object> A01;
+        final Object A02 = new Object();
+
+        RowSnapshot(List<String> keys, List<Object> rows) {
+            A00 = keys;
+            A01 = rows;
+        }
+    }
+
+    /** What Instagram 460 tags the Compose list's host with (direct_thread_row_anchor_lookup), as its dex lays it out. */
+    static final class RowAnchors {
+        androidx.compose.foundation.lazy.LazyListState A00 = new androidx.compose.foundation.lazy.LazyListState();
+        RowSnapshot A01;
+        final HashMap<Object, Object> A05 = new HashMap<>();
+        final View A06;
+        final int[] A08 = new int[2];
+
+        RowAnchors(View host) {
+            A06 = host;
+        }
+    }
+
+    /**
+     * #1151: a chat drawn in the Compose list is read from the rows Instagram tags the list with, each message on its
+     * row, and the tools move the list through its scroll state: the old end to load more, a found row raised up the
+     * screen since that list runs up from the bottom, and the new end after an export.
+     */
+    @Test public void aChatInTheComposeListIsReadAndMovedThroughItsRowLookup() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().visible().get();
+        int lazyId = View.generateViewId();
+        int anchorsId = 0x7f0b1325;
+        Map<String, Integer> ids = new HashMap<>();
+        ids.put(GlassChat.MESSAGE_LIST, View.generateViewId());
+        ids.put(GlassChat.LAZY_LIST, lazyId);
+        ids.put(ChatPager.ComposeSource.ROW_ANCHORS, anchorsId);
+        GlassChat.idsForTests = ids;
+        FrameLayout chat = new FrameLayout(activity);
+        activity.setContentView(chat);
+        FrameLayout lazy = sized(chat, new FrameLayout(activity), 2000);
+        lazy.setId(lazyId);
+        assertNull("no row lookup, nothing to read", ChatPager.sourceFor(chat));
+
+        RowAnchors anchors = new RowAnchors(lazy);
+        lazy.setTag(anchorsId, anchors);
+        List<Object> rows = new ArrayList<>(Arrays.asList(
+                new ChatHistoryTest.Row(new ChatHistoryTest.Msg("3", "me", "newest", "1730000300000000", "TEXT", true)),
+                "a date stamp",
+                new ChatHistoryTest.Row(new ChatHistoryTest.Msg("2", "them", "middle", "1730000200000000", "TEXT", false)),
+                new ChatHistoryTest.Row(new ChatHistoryTest.Msg("1", "them", "oldest", "1730000100000000", "TEXT", false))));
+        anchors.A01 = new RowSnapshot(Arrays.asList("k3", "s", "k2", "k1"), rows);
+        ChatPager.ComposeSource source = ChatPager.ComposeSource.find(chat, ChatHistoryTest.READER);
+        assertNotNull(source);
+        assertTrue(ChatPager.sourceFor(chat) instanceof ChatPager.ComposeSource);
+
+        List<ChatHistory.Entry> entries = source.entries();
+        assertEquals(3, entries.size());
+        assertEquals("1", entries.get(0).id);
+        assertEquals(3, entries.get(0).position);
+        assertEquals(2, entries.get(1).position);
+        assertEquals(0, entries.get(2).position);
+        assertEquals(4, source.count());
+
+        source.toOldest();
+        assertEquals("the oldest row, at the top of a list running up", 3, anchors.A00.requestedIndex);
+        assertEquals(0, anchors.A00.requestedOffset);
+        source.scrollTo(2);
+        assertEquals(2, anchors.A00.requestedIndex);
+        assertEquals("raised three quarters up the list", -1500, anchors.A00.requestedOffset);
+
+        // An older page comes: Instagram builds a new snapshot, and the next look reads it.
+        List<Object> more = new ArrayList<>(rows);
+        more.add(new ChatHistoryTest.Row(new ChatHistoryTest.Msg("0", "them", "older", "1730000000000000", "TEXT", false)));
+        anchors.A01 = new RowSnapshot(Arrays.asList("k3", "s", "k2", "k1", "k0"), more);
+        assertEquals(5, source.count());
+        assertEquals("0", source.entries().get(0).id);
+        source.toNewest();
+        assertEquals(0, anchors.A00.requestedIndex);
     }
 
     /** A list with Instagram's old-end row in it, the row inside a plain frame the way the adapter hands it over. */

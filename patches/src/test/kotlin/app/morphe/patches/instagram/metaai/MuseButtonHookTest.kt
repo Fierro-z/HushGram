@@ -8,7 +8,7 @@ import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -53,7 +53,7 @@ class MuseButtonHookTest {
     @Test
     fun theMuseItemsBranchGoesBackToTheWalkWhileTheSwitchIsOn() {
         val patch = PatchContexts.of(classes())
-        val found = patch.findMuseButtonTest()
+        val found = findMuseButtonTest()
         assertEquals(FILLER, found.type)
         assertEquals("fill", found.name)
         assertEquals(MUSE_ITEM, found.item)
@@ -61,7 +61,7 @@ class MuseButtonHookTest {
         assertEquals("the branch on the Muse test", Opcode.IF_EQZ, before[found.branch].opcode)
         assertEquals("the walk's head", HAS_NEXT, before[found.loop].referenceText())
 
-        patch.holdMuseButton(found)
+        holdMuseButton(found)
 
         val answer = assertAsked("synthetic", found, before, patch.filler(found))
         assertEquals("v0 is free there: the head writes it before reading it", 0, answer)
@@ -74,11 +74,23 @@ class MuseButtonHookTest {
     @Test
     fun aMuseBranchOutlinedIntoAStaticMakingTheViewIsFoundAsInstagram459Has() {
         val patch = PatchContexts.of(classes(outlined = true))
-        val found = patch.findMuseButtonTest()
+        val found = findMuseButtonTest()
         assertEquals(MUSE_ITEM, found.item)
         val before = classes(outlined = true).single { it.type == FILLER }.methods.single { it.name == "fill" }.code()
-        patch.holdMuseButton(found)
+        holdMuseButton(found)
         assertAsked("outlined", found, before, patch.filler(found))
+    }
+
+    /** 460's filler (LX/0Avz;->A03 on 386614099) no longer takes the callback 459's took last. */
+    @Test
+    fun aFillerWithoutTheCallbackIsFoundAsInstagram460Has() {
+        val patch = PatchContexts.of(classes(callback = false))
+        val found = findMuseButtonTest()
+        assertEquals(MUSE_ITEM, found.item)
+        assertEquals(BAR.dropLast(1), found.parameters)
+        val before = classes(callback = false).single { it.type == FILLER }.methods.single { it.name == "fill" }.code()
+        holdMuseButton(found)
+        assertAsked("no callback", found, before, patch.filler(found))
     }
 
     @Test
@@ -89,7 +101,7 @@ class MuseButtonHookTest {
     @Test
     fun aBuildWithoutTheProfileBarFailsThePatch() {
         val refusal = assertThrows(PatchException::class.java) {
-            PatchContexts.of(classes().filter { it.type != PROFILE_ACTION_BAR }).findMuseButtonTest()
+            PatchContexts.of(classes().filter { it.type != PROFILE_ACTION_BAR }).let { _ -> findMuseButtonTest() }
         }
         assertTrue(refusal.message.orEmpty(), refusal.message.orEmpty().contains("is missing"))
     }
@@ -127,9 +139,9 @@ class MuseButtonHookTest {
     @Test
     fun aMuseTestThatMovedFailsTheHold() {
         val patch = PatchContexts.of(classes())
-        val found = patch.findMuseButtonTest()
+        val found = findMuseButtonTest()
         patch.filler(found).addInstructions(0, "nop")
-        val refusal = assertThrows(PatchException::class.java) { patch.holdMuseButton(found) }
+        val refusal = assertThrows(PatchException::class.java) { holdMuseButton(found) }
         assertTrue(refusal.message.orEmpty(), refusal.message.orEmpty().contains("before it was hooked"))
     }
 
@@ -156,21 +168,21 @@ class MuseButtonHookTest {
     private fun builds(bundle: File, label: String) {
         val bar = FixtureDex.classes(bundle, setOf(PROFILE_ACTION_BAR)).values.single()
         val fillers = bar.methods.flatMap { it.code() }.mapNotNull { it.staticCall() }
-            .filter { it.parameterTypes.size == 8 && it.parameterTypes[6].toString() == "Ljava/util/List;" }
+            .filter { it.parameterTypes.size in 7..8 && it.parameterTypes[6].toString() == "Ljava/util/List;" }
             .mapTo(HashSet()) { it.definingClass }
         val filler = FixtureDex.classes(bundle, fillers).values.toList()
         // 455 loads the view's name through a string pool (LX/0W6E on 386113969), so a plain holding check misses it.
         val views = FixtureDex.classesLoading(bundle, MUSE_BUTTON_VIEW)
         val seed = (listOf(bar) + filler + FixtureDex.withStringPools(bundle, views)).distinctBy { it.type }
         val patch = PatchContexts.of(seed)
-        val found = patch.findMuseButtonTest()
-        assertEquals("$label: the filler is static and takes the bar's eight", 8, found.parameters.size)
+        val found = findMuseButtonTest()
+        assertEquals("$label: the filler is static and takes the bar's seven", 7, found.parameters.size)
         val before = filler.single { it.type == found.type }.methods.single {
             it.name == found.name && it.parameterTypes.map(CharSequence::toString) == found.parameters
         }.code()
         assertTrue("$label: the head is ahead of the test", found.loop < found.branch)
 
-        patch.holdMuseButton(found)
+        holdMuseButton(found)
 
         val after = patch.filler(found)
         assertAsked(label, found, before, after)
@@ -215,7 +227,7 @@ class MuseButtonHookTest {
     }
 
     private fun assertRefused(classes: List<ClassDef>, message: String) {
-        val refusal = assertThrows(PatchException::class.java) { PatchContexts.of(classes).findMuseButtonTest() }
+        val refusal = assertThrows(PatchException::class.java) { PatchContexts.of(classes).let { _ -> findMuseButtonTest() } }
         assertTrue(refusal.message.orEmpty(), refusal.message.orEmpty().contains(message))
     }
 
@@ -233,11 +245,13 @@ class MuseButtonHookTest {
         jumpIn: Boolean = false,
         outlined: Boolean = false,
         handsItem: Boolean = true,
+        callback: Boolean = true,
     ): List<ClassDef> {
+        val taken = if (callback) BAR else BAR.dropLast(1)
         val flags = AccessFlags.PUBLIC.value or AccessFlags.STATIC.value
-        val calls = (0 until fillers).joinToString("\n") { copy -> "invoke-static/range { v0 .. v7 }, ${fill(FILLER.withCopy(copy))}" }
+        val calls = (0 until fillers).joinToString("\n") { copy -> "invoke-static/range { v0 .. v${taken.lastIndex} }, ${fill(FILLER.withCopy(copy), taken)}" }
         val bar = classDef(PROFILE_ACTION_BAR, listOf(method(PROFILE_ACTION_BAR, "bind", BAR, 8, "$calls\nreturn-void", flags)))
-        // Six locals, then the eight parameters from v6: the context in v7, the second group in v10
+        // Six locals, then the parameters from v6: the context in v7, the second group in v10
         // and the list in v12.
         val body = listOfNotNull(
             "invoke-interface { v12 }, $LIST_ITERATOR",
@@ -282,7 +296,7 @@ class MuseButtonHookTest {
         ).joinToString("\n")
         val filling = (0 until fillers).map { copy ->
             val type = FILLER.withCopy(copy)
-            classDef(type, listOfNotNull(method(type, "fill", BAR, 14, body, flags),
+            classDef(type, listOfNotNull(method(type, "fill", taken, 6 + taken.size, body, flags),
                 method(type, "museBranch", listOf("Landroid/content/Context;", "Landroid/view/ViewGroup;", "Ljava/lang/Object;"), "I", 4, branch, flags)
                     .takeIf { outlined }))
         }
@@ -293,7 +307,7 @@ class MuseButtonHookTest {
 
     private fun String.withCopy(copy: Int) = if (copy == 0) this else removeSuffix(";") + "$copy;"
 
-    private fun fill(owner: String) = "$owner->fill(${BAR.joinToString("")})V"
+    private fun fill(owner: String, takes: List<String>) = "$owner->fill(${takes.joinToString("")})V"
 
     private fun method(owner: String, name: String, parameters: List<String>, registers: Int, body: String, flags: Int): Method =
         method(owner, name, parameters, "V", registers, body, flags)
@@ -313,7 +327,7 @@ class MuseButtonHookTest {
                 ImmutableMethodImplementation(registers, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.trimIndent())
+        mutable.addInstructions(0, body.trimIndent())
         return ImmutableMethod.of(mutable)
     }
 

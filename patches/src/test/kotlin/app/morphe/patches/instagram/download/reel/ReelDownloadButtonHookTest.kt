@@ -92,7 +92,7 @@ class ReelDownloadButtonHookTest {
         classes[REEL_BUTTON_TYPE] = ExtensionDex.classDef(REEL_BUTTON_TYPE)
         val context = PatchContexts.of(classes.values.toList())
 
-        val site = context.findReelButtonSite()
+        val site = findReelButtonSite()
         assertEquals("$name: Save is added in two places", 2, site.sites.size)
         assertEquals("$name: the item's Media", MEDIA, site.media.type)
         assertEquals("$name: the item is what the getter answers", site.itemType, site.item.returnType)
@@ -102,10 +102,10 @@ class ReelDownloadButtonHookTest {
         // margin the column hands it (8dp). More sets its top, slot 5 of the same style, to
         // clips_viewer_media_info_ufi_button_side_margin (minus 8dp), and to none while the column's
         // state answers a share count. Save goes over Share first, then past the share count over More.
-        // The dimension is 0x7f070109 in all three 459 builds (aapt2), 0x7f070108 on 458.
+        // The dimension is 0x7f070108 in all three 460 builds (aapt2), 0x7f070109 on 459.
         assertEquals("$name: Save's margin is its bottom", 7 to 9, site.marginSlot to site.marginSlots)
         assertEquals("$name: More's margin is its top, of the same style", 5, site.moreTopSlot)
-        assertEquals("$name: More's top is the side margin dimension", 0x7f070109, site.moreTop)
+        assertEquals("$name: More's top is the side margin dimension", 0x7f070108, site.moreTop)
         assertEquals("$name: the share count is the column state's", site.state.type, site.shareCount.definingClass)
         assertTrue("$name: and answers a count", site.countType.startsWith("L") && site.countType != site.shareCount.returnType)
         assertEquals("$name: the first Save goes over Share, the second over More", listOf(false, true),
@@ -115,7 +115,7 @@ class ReelDownloadButtonHookTest {
             it.name == site.render.name && it.parameterTypes.map(Any::toString) == site.render.parameterTypes.map(Any::toString)
         }.instructions()
         val before = render()
-        context.addReelDownloadButton(site)
+        PatchContexts.on(context) { addReelDownloadButton(site) }
         val code = render()
         assertEquals("$name: fourteen instructions at each place", before.size + 28, code.size)
         val asks = code.indices.filter { code[it].names(REEL_BUTTON_ON) }

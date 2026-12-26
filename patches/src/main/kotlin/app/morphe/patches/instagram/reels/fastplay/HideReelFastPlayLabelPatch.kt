@@ -5,9 +5,10 @@
 package app.morphe.patches.instagram.reels.fastplay
 
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesCalling
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -18,6 +19,7 @@ import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
+import app.morphe.util.reachingWrites
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
@@ -45,7 +47,7 @@ private const val TOAST = "Landroid/widget/Toast;"
 /**
  * Where the "Locked at 2x speed" toast and the one when the lock ends sit: top, centered across
  * (Gravity.TOP | CENTER_HORIZONTAL), loaded as a literal right before the toast's `setGravity`. No
- * other toast Instagram shows takes it.
+ * other toast Instagram shows takes it, save a live replay's own copy of the same two on 460.
  */
 internal const val LOCK_TOAST_GRAVITY = 0x31
 
@@ -85,7 +87,7 @@ private fun placedForLock(code: List<Instruction>, at: Int): Boolean {
  * both switches off.
  */
 @Suppress("unused")
-val hideReelFastPlayLabelPatch = bytecodePatch(
+val hideReelFastPlayLabelPatch = patch(
     name = "Hide the 2x popup on Reels",
     description = "Takes the 2x label off a reel while you hold it to play faster. A second switch hides the " +
         "message Instagram shows when you lock a reel's speed. The speed-up and the lock still work. " +
@@ -113,27 +115,52 @@ internal class LockToastShow(val method: Method, val at: Int, val register: Int)
  * at [LOCK_TOAST_GRAVITY]. On 456 Redex folds both toasts into one lambda's `invoke()`, which either
  * shows each on its own branch (0BR6.invoke on 386214574, two shows) or lets the branches meet at one
  * show the two share (0BPD.invoke on 386214562, 0BP5.invoke on 386214575), so the shows are all in one
- * method, one or two of them. Any other toast that method shows is left alone. Fails before anything
- * changes when any of it isn't so.
+ * method, one or two of them. 460 locks the speed of a live replay too (0eKB, the fragment
+ * LiveReplayUrlHandlerActivity opens): its own lambda, 0Y3v.invoke on 386614099, shows the same two
+ * messages in the same place, so a second method is taken when its toasts are built from the very strings
+ * the first one's are. Any other toast those methods show is left alone. Fails before anything changes when
+ * any of it isn't so.
  */
-internal fun BytecodePatchContext.findLockToasts(): List<LockToastShow> {
+internal fun findLockToasts(): List<LockToastShow> {
     val placing = classesCalling(TOAST, "setGravity").flatMap { it.methods }.mapNotNull { method ->
         val code = method.implementation?.instructions?.toList() ?: return@mapNotNull null
         val shows = code.indices.filter { at -> code[at].callsToast("show", "") && placedForLock(code, at) }
         if (shows.isEmpty()) null else Triple(method, code, shows)
     }
-    val (method, code, shows) = placing.singleOrNull() ?: refuse(
-        "expected one method showing a toast placed at gravity 0x${LOCK_TOAST_GRAVITY.toString(16)}, found " +
-            "${placing.size}: ${placing.map { "${it.first.definingClass}->${it.first.name}" }}",
-    )
-    if (shows.size > 2) {
+    for ((method, _, shows) in placing) if (shows.size > 2) {
         refuse("expected ${method.definingClass}->${method.name} to show the speed lock toasts once or once each, found ${shows.size}")
     }
-    return shows.map { at -> LockToastShow(method, at, code[at].callRegisters().single()) }
+    val messages = placing.map { (method, code, shows) -> shows.flatMap { lockMessages(method, code, it) }.toSet() }
+    val replayToo = placing.size == 2 && messages[0].size == 2 && messages[0] == messages[1]
+    if (placing.size != 1 && !replayToo) {
+        refuse(
+            "expected one method showing a toast placed at gravity 0x${LOCK_TOAST_GRAVITY.toString(16)}, found " +
+                "${placing.size}: ${placing.map { "${it.first.definingClass}->${it.first.name}" }}",
+        )
+    }
+    return placing.flatMap { (method, code, shows) ->
+        shows.map { at -> LockToastShow(method, at, code[at].callRegisters().single()) }
+    }
+}
+
+/**
+ * The string resources the toast shown at [show] can be built from: every literal reaching the int its
+ * maker, a call taking a Context and a string resource, is handed. Empty when the toast isn't made so.
+ */
+private fun lockMessages(method: Method, code: List<Instruction>, show: Int): Set<Int> {
+    val toast = code[show].callRegisters().single()
+    val made = (show downTo 1).firstOrNull { at ->
+        code[at].opcode == Opcode.MOVE_RESULT_OBJECT && (code[at] as OneRegisterInstruction).registerA == toast
+    } ?: return emptySet()
+    val maker = (code[made - 1] as? ReferenceInstruction)?.reference as? MethodReference ?: return emptySet()
+    if (maker.parameterTypes.map(Any::toString) != listOf("Landroid/content/Context;", "I")) return emptySet()
+    val writes = reachingWrites(method, code, code[made - 1].callRegisters().last(), made - 1).map { code[it] }
+    if (writes.any { it.opcode != Opcode.CONST }) return emptySet()
+    return writes.map { (it as NarrowLiteralInstruction).narrowLiteral }.toSet()
 }
 
 /** Hands each speed lock toast to [LOCK_TOAST] in place of showing it, which shows it unless its switch is on. */
-internal fun BytecodePatchContext.hideLockToasts(found: List<LockToastShow>) {
+internal fun hideLockToasts(found: List<LockToastShow>) {
     for (show in found) {
         val method = mutableClassDefBy(show.method.definingClass).methods.single {
             it.name == show.method.name &&
@@ -158,7 +185,7 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  * [FAST_PLAY_LABEL_RENDER], whose answer it returns straight away. Fails before anything changes
  * when any of it isn't so.
  */
-internal fun BytecodePatchContext.findFastPlayLabel(): FastPlayLabelReturn {
+internal fun findFastPlayLabel(): FastPlayLabelReturn {
     val renders = classesLoadingString(FAST_PLAY_RENDER).flatMap { it.methods }.filter { method ->
         !AccessFlags.STATIC.isSet(method.accessFlags) && method.implementation != null &&
             method.parameterTypes.size == 1 && method.returnType.startsWith("L") &&
@@ -194,7 +221,7 @@ internal fun BytecodePatchContext.findFastPlayLabel(): FastPlayLabelReturn {
 }
 
 /** Passes the label the fast play draw returns through [FAST_PLAY_LABEL], which hides it while the switch is on. */
-internal fun BytecodePatchContext.hideFastPlayLabel(found: FastPlayLabelReturn) {
+internal fun hideFastPlayLabel(found: FastPlayLabelReturn) {
     val render = mutableClassDefBy(found.render.definingClass).methods.single {
         it.name == found.render.name &&
             it.parameterTypes.map(Any::toString) == found.render.parameterTypes.map(Any::toString) &&

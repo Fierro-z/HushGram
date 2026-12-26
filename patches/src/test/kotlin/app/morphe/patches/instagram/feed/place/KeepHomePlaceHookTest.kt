@@ -7,11 +7,12 @@ package app.morphe.patches.instagram.feed.place
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.instagram.NeutralNativePath
+import app.morphe.patches.instagram.stories.tray.floatingTrayGuardPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -24,6 +25,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
@@ -38,6 +40,8 @@ class KeepHomePlaceHookTest {
     private val timer = "Lfixture/Timer;"
     private val alarmType = "Lfixture/Alarm;"
     private val planType = "Lfixture/Plan;"
+    private val request = "Lfixture/PlanRequest;"
+    private val opened = "Lfixture/HomeOpened;"
     private val userSession = "Lcom/instagram/common/session/UserSession;"
 
     /** The hook the patch writes is in the HomePlace the bundle ships, public and static. */
@@ -51,6 +55,15 @@ class KeepHomePlaceHookTest {
         assertTrue("$SKIP_BACKGROUND_RELOAD is not in the extension: $declared", SKIP_BACKGROUND_RELOAD.substringAfter("->") in declared)
         assertTrue("$SKIP_APP_RESET is not in the extension: $declared", SKIP_APP_RESET.substringAfter("->") in declared)
         assertTrue("$APP_RESET_PLAN is not in the extension: $declared", APP_RESET_PLAN.substringAfter("->") in declared)
+    }
+
+    /**
+     * #1163: Instagram floats the Stories tray over a feed it didn't reload as you come back, so the patch names the
+     * floating tray guard, which keeps the tray in its row on a return while the switch is on.
+     */
+    @Test
+    fun thePatchNamesTheFloatingTrayGuard() {
+        assertTrue(floatingTrayGuardPatch in keepHomePlacePatch.dependencies)
     }
 
     /**
@@ -70,14 +83,14 @@ class KeepHomePlaceHookTest {
             for ((read, classesOf) in listOf("copied" to FixtureDex::classes, "as read" to FixtureDex::classesAsRead)) {
                 val what = "$name ($read)"
                 val context = PatchContexts.of(classesOf(apk, setOf(BACKSTACK_MANAGER)).values)
-                val site = context.findAppReset()
+                val site = findAppReset()
                 val manager = context.mutableClassDefBy(BACKSTACK_MANAGER).methods
                 val timer = manager.single { it.name == site.timer.name && it.parameterTypes.size == 3 }
                 val foregrounded = manager.single { it.name == FOREGROUNDED && it.parameterTypes.isEmpty() }
                 val first = timer.code().first()
                 val originalTimer = NeutralNativePath(timer)
                 val originalReturn = NeutralNativePath(foregrounded)
-                context.holdAppReset(site)
+                holdAppReset(site)
                 assertSkippedFirst("$what app reset timer", timer.code(), first, SKIP_APP_RESET)
                 assertPlanHeld(what, foregrounded.code(), site)
                 originalTimer.assertPreserved("$what app reset timer", timer, setOf(0, 1, 2, 3))
@@ -90,15 +103,20 @@ class KeepHomePlaceHookTest {
     @Test
     fun theAppResetIsHeldOrRefused() {
         val context = PatchContexts.of(classes())
-        val site = context.findAppReset()
+        val site = findAppReset()
         assertEquals(planType, site.planType)
         assertEquals(2, site.plan)
         val manager = context.mutableClassDefBy(BACKSTACK_MANAGER).methods
         val timer = manager.single { it.name == "A05" }
         val first = timer.code().first()
-        context.holdAppReset(site)
+        holdAppReset(site)
         assertSkippedFirst("stand-in timer", timer.code(), first, SKIP_APP_RESET)
         assertPlanHeld("stand-in", manager.single { it.name == FOREGROUNDED }.code(), site)
+
+        val requested = PatchContexts.of(classes(reset = "request"))
+        val picked = findAppReset()
+        holdAppReset(picked)
+        assertPlanHeld("stand-in with a request", requested.mutableClassDefBy(BACKSTACK_MANAGER).methods.single { it.name == FOREGROUNDED }.code(), picked)
 
         val noTimer = "expected one static (ActivityBackstackManager, reset, long)V on $BACKSTACK_MANAGER, found"
         val cases = listOf(
@@ -111,10 +129,11 @@ class KeepHomePlaceHookTest {
             classes(reset = "two picks") to "to pick its reset with one (double)$planType call, found 2",
             classes(reset = "unkept") to "doesn't keep the reset it picks",
             classes(reset = "jump past pick") to "jumps past the reset it picks",
+            classes(reset = "request without a double") to "to pick its reset with one (double)$planType call, found 0",
         )
         for ((classes, expected) in cases) {
             val refused = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { refused.findAppReset() }
+            val failure = assertThrows(expected, PatchException::class.java) { findAppReset() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
         }
     }
@@ -149,11 +168,11 @@ class KeepHomePlaceHookTest {
             for ((read, classesOf) in listOf("copied" to FixtureDex::classes, "as read" to FixtureDex::classesAsRead)) {
                 val what = "$name ($read)"
                 val context = PatchContexts.of(classesOf(apk, holders).values)
-                val alarm = context.findBackgroundReloadAlarm()
+                val alarm = findBackgroundReloadAlarm()
                 val method = context.mutableClassDefBy(alarm.definingClass).methods.single { it.name == "onAlarm" && it.parameterTypes.isEmpty() }
                 val first = method.code().first()
                 val original = NeutralNativePath(method)
-                context.holdBackgroundReload(alarm)
+                holdBackgroundReload(alarm)
                 assertSkippedFirst(what, method.code(), first, SKIP_BACKGROUND_RELOAD)
                 original.assertPreserved("$what background reload alarm", method, setOf(0, 1, 2, 3))
             }
@@ -164,10 +183,10 @@ class KeepHomePlaceHookTest {
     @Test
     fun theBackgroundReloadAlarmIsHeldOrRefused() {
         val context = PatchContexts.of(classes())
-        val alarm = context.findBackgroundReloadAlarm()
+        val alarm = findBackgroundReloadAlarm()
         val method = context.mutableClassDefBy(alarmType).methods.single { it.name == "onAlarm" }
         val first = method.code().first()
-        context.holdBackgroundReload(alarm)
+        holdBackgroundReload(alarm)
         assertSkippedFirst("stand-in", method.code(), first, SKIP_BACKGROUND_RELOAD)
 
         val cases = listOf(
@@ -179,7 +198,7 @@ class KeepHomePlaceHookTest {
         )
         for ((classes, expected) in cases) {
             val refused = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { refused.findBackgroundReloadAlarm() }
+            val failure = assertThrows(expected, PatchException::class.java) { findBackgroundReloadAlarm() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
         }
     }
@@ -212,17 +231,21 @@ class KeepHomePlaceHookTest {
         assertEquals("every build of the version", Fixtures.BUILDS, bundles.size)
         for (apk in bundles) {
             val name = if (apk.extension == "apk") apk.parentFile.name else apk.name
-            val holders = FixtureDex.classesHolding(apk, HOT_START_TRACE).map { it.type }.toSet()
+            val holding = FixtureDex.classesHolding(apk, HOT_START_TRACE)
+            // 460 types the check's parameter with an enum of its own.
+            val holders = holding.map { it.type }.toSet() + holding.flatMap { it.methods }
+                .filter { method -> method.parameterTypes.size == 1 && method.code().any { it.stringText() == HOT_START_TRACE } }
+                .map { it.parameterTypes.single().toString() }.filter { it.startsWith("LX/") }
             for ((read, classesOf) in listOf("copied" to FixtureDex::classes, "as read" to FixtureDex::classesAsRead)) {
                 val what = "$name ($read)"
                 val classes = classesOf(apk, holders).values
                 val context = PatchContexts.of(classes)
-                val site = context.findHomePlaceSite()
+                val site = findHomePlaceSite()
                 val check = context.mutableClassDefBy(site.check.definingClass).methods.single {
-                    it.name == site.check.name && it.parameterTypes.map(Any::toString) == listOf("Ljava/lang/Integer;")
+                    it.name == site.check.name && it.parameterTypes.map(Any::toString) == site.check.parameterTypes.map(Any::toString)
                 }
                 val original = NeutralNativePath(check)
-                context.keepHomePlace(site)
+                keepHomePlace(site)
 
                 val code = check.code()
                 val at = site.index
@@ -274,9 +297,9 @@ class KeepHomePlaceHookTest {
     @Test
     fun aHighPairIsHandedOverWithARangeCall() {
         val context = PatchContexts.of(classes(high = true))
-        val site = context.findHomePlaceSite()
+        val site = findHomePlaceSite()
         assertEquals(16, site.time)
-        context.keepHomePlace(site)
+        keepHomePlace(site)
         val code = context.check().code()
         assertEquals(Opcode.INVOKE_STATIC_RANGE, code[site.index].opcode)
         assertEquals(listOf(16, 17), code[site.index].arguments())
@@ -289,20 +312,34 @@ class KeepHomePlaceHookTest {
     @Test
     fun aRegisterUsedForSomethingElseFirstStillHoldsNothingToDo() {
         val context = PatchContexts.of(classes(decision = "none reused first"))
-        val site = context.findHomePlaceSite()
+        val site = findHomePlaceSite()
         assertEquals(6, site.none)
-        context.keepHomePlace(site)
+        keepHomePlace(site)
         val code = context.check().code()
         assertEquals(RELOAD, code[site.settled + 2].referenceText())
         assertEquals(listOf(7, 6), code[site.settled + 2].arguments())
+    }
+
+    /** 460's check takes the way Home was opened as an enum constant. A parameter of any other class isn't the check. */
+    @Test
+    fun aCheckTakingAnEnumIsFoundToo() {
+        val context = PatchContexts.of(classes(opened = opened) + classDef(opened, emptyList(), "Ljava/lang/Enum;"))
+        val site = findHomePlaceSite()
+        assertEquals(opened, site.check.parameterTypes.single().toString())
+        keepHomePlace(site)
+        assertEquals(1, context.check().code().count { it.referenceText() == TIME_AWAY })
+
+        val other = PatchContexts.of(classes(opened = opened) + classDef(opened, emptyList()))
+        val failure = assertThrows(PatchException::class.java) { findHomePlaceSite() }
+        assertTrue(failure.message, failure.message!!.contains("found 0"))
     }
 
     /** A build the patch can't read fails at patch time, saying what it found, and the check is left alone. */
     @Test
     fun aBuildThePatchCantReadFailsBeforeAnythingChanges() {
         val cases = listOf(
-            classes(minTimeAway = false) to "expected one (Integer)Z or (Integer)V loading \"$HOT_START_TRACE\" and \"$MIN_TIME_AWAY\", found 0",
-            classes(twoChecks = true) to "expected one (Integer)Z or (Integer)V loading \"$HOT_START_TRACE\" and \"$MIN_TIME_AWAY\", found 2",
+            classes(minTimeAway = false) to "expected one (Integer or enum)Z or V loading \"$HOT_START_TRACE\" and \"$MIN_TIME_AWAY\", found 0",
+            classes(twoChecks = true) to "expected one (Integer or enum)Z or V loading \"$HOT_START_TRACE\" and \"$MIN_TIME_AWAY\", found 2",
             classes(calls = 0) to "to make one (UserSession, long)Z call, found 0",
             classes(calls = 2) to "to make one (UserSession, long)Z call, found 2",
             classes(static = true) to "doesn't make its minimum time away call with invoke-virtual",
@@ -319,7 +356,7 @@ class KeepHomePlaceHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.findHomePlaceSite() }
+            val failure = assertThrows(expected, PatchException::class.java) { findHomePlaceSite() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             for (original in classes) {
                 val now = context.mutableClassDefBy(original.type).methods.associateBy { it.name }
@@ -343,7 +380,7 @@ class KeepHomePlaceHookTest {
      * a time away into a register pair and hands it with the session to the minimum time away check, then logs
      * the answer it settled on and compares it with its "nothing to do" value. [decision] names a way the
      * answer's part can differ from 452's. Beside it, the background reload alarm: an `onAlarm()V` that loads the
-     * event it logs; [alarm] names a way it can differ.
+     * event it logs; [alarm] names a way it can differ. [opened] is the type of the way Home was opened.
      */
     private fun classes(
         minTimeAway: Boolean = true,
@@ -355,6 +392,7 @@ class KeepHomePlaceHookTest {
         decision: String = "",
         alarm: String = "",
         reset: String = "",
+        opened: String = "Ljava/lang/Integer;",
     ): List<ClassDef> {
         val invoke = when {
             static -> "invoke-static { v5, v2, v3 }, $timer->check($userSession J)Z"
@@ -407,7 +445,7 @@ class KeepHomePlaceHookTest {
             return v1
         """
         val methods = listOf(
-            method(home, "A0F", listOf("Ljava/lang/Integer;"), "Z", 18, body = body),
+            method(home, "A0F", listOf(opened), "Z", 18, body = body),
             method(home, "other", emptyList(), "V", 1, body = "return-void"),
         )
         val result = mutableListOf(classDef(home, methods))
@@ -437,7 +475,14 @@ class KeepHomePlaceHookTest {
             ${if (reset == "loop") "if-eqz v0, :top" else ""}
             return-void
         """
-        val pick = "invoke-virtual { v3, v0, v1 }, $BACKSTACK_MANAGER->pick(D)$planType"
+        // 460 hands the double over in a request it makes right there.
+        val pick = when (reset) {
+            "request" -> "new-instance v2, $request\ninvoke-direct { v2, v0, v1 }, $request-><init>(D)V\n" +
+                "invoke-virtual { v3, v2 }, $BACKSTACK_MANAGER->pick($request)$planType"
+            "request without a double" -> "new-instance v2, $request\ninvoke-direct { v2 }, $request-><init>()V\n" +
+                "invoke-virtual { v3, v2 }, $BACKSTACK_MANAGER->pick($request)$planType"
+            else -> "invoke-virtual { v3, v0, v1 }, $BACKSTACK_MANAGER->pick(D)$planType"
+        }
         val picks = when (reset) {
             "no pick" -> ""
             "two picks" -> "$pick\nmove-result-object v2\n$pick\nmove-result-object v2"
@@ -479,12 +524,14 @@ class KeepHomePlaceHookTest {
                 ImmutableMethodImplementation(total, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.trimIndent().lines().filter { it.isNotBlank() }.joinToString("\n"))
+        mutable.addInstructions(0, body.trimIndent().lines().filter { it.isNotBlank() }.joinToString("\n"))
         return ImmutableMethod.of(mutable)
     }
 
-    private fun classDef(type: String, methods: List<Method>): ClassDef =
-        ImmutableClassDef(type, AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, "Ljava/lang/Object;", null, null, null, emptyList(), methods)
+    private fun classDef(type: String, methods: List<Method>, superclass: String = "Ljava/lang/Object;"): ClassDef =
+        ImmutableClassDef(type, AccessFlags.PUBLIC.value or AccessFlags.FINAL.value, superclass, null, null, null, emptyList(), methods)
+
+    private fun Instruction.stringText(): String? = ((this as? ReferenceInstruction)?.reference as? StringReference)?.string
 
     private fun Method.code(): List<Instruction> = implementation?.instructions?.toList().orEmpty()
 

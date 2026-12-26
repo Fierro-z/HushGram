@@ -21,13 +21,14 @@ import java.io.File
  *
  * The patcher fills its class pool from an APK's dex files, and what takes a pool directly is
  * internal to it: the context's constructor, the pool's class and its setter. They are reached by
- * their JVM names, pinned to morphe-patcher 2.9.0. A bump that renames one fails here, naming it,
+ * their JVM names, pinned to morphe-patcher 2.9.1. A bump that renames one fails here, naming it,
  * rather than leaving a test that never ran the patch. Nothing is written to disk: the context only
  * names its work folders until something compiles the dex, which no test here asks for.
  *
- * A fingerprint finds its classes through the patcher's one current run, not through a context it's
- * handed, so the newest context from [of] is what every fingerprint searches. A test holding two
- * contexts calls [use] before going back to the older one.
+ * A fingerprint, and every global function a patch calls, finds its classes through the patcher's
+ * one current run, not through a context it's handed, so the newest context from [of] is what they
+ * all search. A test holding two contexts asks the older one through [on], or calls [use] before
+ * going back to it.
  *
  * Each new context also ends the last one's run the way the patcher does once it compiles a run's
  * dex: every fingerprint lets go of the method it last matched. Without that a fingerprint, a static
@@ -44,7 +45,7 @@ internal object PatchContexts {
         // Patcher 2.4.0 hands PackageMetadata the bundle's OBB files after the signature block; a
         // context with no APK has none. 2.7.0 adds whether the manifest asks for embedded dex and
         // its minSdk, read off the APK: no APK here, so neither, and null skips the minSdk check.
-        // 2.8.1 through 2.9.0 keep all seven, and the context's constructor and the pool's members as 2.7.0 had them.
+        // 2.8.1 through 2.9.1 keep all seven, and the context's constructor and the pool's members as 2.7.0 had them.
         val metadata = metadataType.getConstructor(
             String::class.java, String::class.java, String::class.java,
             Class.forName("com.reandroid.archive.block.ApkSignatureBlock"), Map::class.java,
@@ -64,7 +65,17 @@ internal object PatchContexts {
     }
 
     /**
-     * Patcher 2.9.0's `Fingerprint.clearFingerprints()`, which its Patcher calls once a run's dex is
+     * Lets go of the last run, a real [app.morphe.patcher.Patcher]'s included: every fingerprint's
+     * match, and the patcher's current run with the class pool it holds. A test that patches a whole
+     * build and compiles nothing calls it after, as the patcher would have once it compiled the dex.
+     */
+    fun release() {
+        clearFingerprints()
+        PatcherContext::class.java.getDeclaredField("current").apply { isAccessible = true }.set(null, null)
+    }
+
+    /**
+     * Patcher 2.9.1's `Fingerprint.clearFingerprints()`, which its Patcher calls once a run's dex is
      * compiled. The companion holding it is internal to the patcher, so it's reached by its JVM name.
      */
     private fun clearFingerprints() {
@@ -74,14 +85,33 @@ internal object PatchContexts {
 
     /**
      * Makes [context] the patcher's current run. A real run builds its own from an APK, which these
-     * contexts don't have, so this one is allocated with only the field a fingerprint reads.
+     * contexts don't have, so this one is allocated with only the fields the patches read: the
+     * context, whose classes the fingerprints and the global functions search, and its package
+     * metadata, the run's own object, which the patches key what they found in a run on.
      */
     fun use(context: BytecodePatchContext) {
         val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
         val run = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
             .invoke(unsafe, PatcherContext::class.java)
         PatcherContext::class.java.getDeclaredField("bytecodeContext").apply { isAccessible = true }.set(run, context)
+        PatcherContext::class.java.getDeclaredField("packageMetadata").apply { isAccessible = true }
+            .set(run, BytecodePatchContext::class.java.getMethod("getPackageMetadata").invoke(context))
         PatcherContext::class.java.getDeclaredField("current").apply { isAccessible = true }.set(null, run)
+    }
+
+    /**
+     * Runs [block] with [context] as the patcher's current run, then puts back the run that was current
+     * before. A test holding several contexts asks each of them this way, as it once called their members.
+     */
+    inline fun <T> on(context: BytecodePatchContext, block: () -> T): T {
+        val current = PatcherContext::class.java.getDeclaredField("current").apply { isAccessible = true }
+        val before = current.get(null)
+        use(context)
+        try {
+            return block()
+        } finally {
+            current.set(null, before)
+        }
     }
 
     /** Adds [classDef] to the context's pool as the patcher merges an extension's class, replacing one of its type. */

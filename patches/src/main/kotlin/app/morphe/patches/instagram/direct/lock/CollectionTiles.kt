@@ -5,8 +5,8 @@
 package app.morphe.patches.instagram.direct.lock
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoading
@@ -27,26 +27,26 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 internal const val COLLECTION_TILE = "$EXTENSION_PACKAGE/direct/CollectionLockMenu;->tile(Landroid/view/View;)V"
 
 /**
- * Instagram 459's id/saved_collection_thumbnail, the same in all three of its builds (aapt2; 0x7f0b3949 on
+ * Instagram 460's id/saved_collection_thumbnail, the same in all three of its builds (aapt2; 0x7f0b393a on 459, 0x7f0b3949 on
  * 458, 0x7f0b391e on 457, 0x7f0b393d on 456). Only the
  * two makers of a Saved collection tile load it: the See all grid's row binder (0IZf.createView on 457,
  * layout save_home_collections_saved_collection) and the Saved home row's adapter (0Csf.A0Z on 457,
  * layout layout_grid_item_collections_list_item). The extension finds the same view by name.
  */
-internal const val SAVED_COLLECTION_THUMBNAIL = 0x7f0b393a
+internal const val SAVED_COLLECTION_THUMBNAIL = 0x7f0b3943
 
 /** A maker of collection tiles, where the hook goes in it and the register holding the tile there. */
 internal class CollectionTileSite(val method: MutableMethod, val at: Int, val tile: Int)
 
 /**
- * [findCollectionTiles], or none with a warning in the patch log when this build's tiles have moved:
+ * [findCollectionTiles], or none with a note in the patch log when this build's tiles have moved:
  * the long press is a shortcut to Locked collections in settings, and the rest of the lock goes on
  * without it.
  */
-internal fun BytecodePatchContext.findCollectionTilesOrSkip(): List<CollectionTileSite> = try {
+internal fun findCollectionTilesOrSkip(): List<CollectionTileSite> = try {
     findCollectionTiles()
 } catch (e: PatchException) {
-    patchLog.warning("${e.message}. Saved's collections get no Lock collection long press, and the rest of the lock goes on.")
+    patchLog.info("${e.message}. Saved's collections get no Lock collection long press, and the rest of the lock goes on.")
     emptyList()
 }
 
@@ -59,7 +59,7 @@ internal fun BytecodePatchContext.findCollectionTilesOrSkip(): List<CollectionTi
  * accessibility query, so a listener set after that lost its long press whenever an accessibility
  * service (uiautomator included) read the screen. All are proved before any changes.
  */
-internal fun BytecodePatchContext.findCollectionTiles(): List<CollectionTileSite> {
+internal fun findCollectionTiles(): List<CollectionTileSite> {
     val makers = classesLoading(SAVED_COLLECTION_THUMBNAIL.toLong()).flatMap { owner ->
         owner.methods.filter { it.loadsThumbnail() }
     }

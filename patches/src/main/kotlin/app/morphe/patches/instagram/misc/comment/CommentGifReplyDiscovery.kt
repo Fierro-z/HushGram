@@ -6,8 +6,9 @@ package app.morphe.patches.instagram.misc.comment
 
 import app.morphe.patcher.StringComparisonType
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByStrings
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patches.instagram.download.USER
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoading
@@ -39,9 +40,11 @@ internal const val REPLY_BAR ="com.instagram.quicksnap.viewer.compose.QuickSnapR
  * The keys the quick reply bar's Compose trace starts with, logged without [REPLY_BAR]. A key stays put
  * only while the bar's signature does: 456 logs 0x90a9935e (`LX/0rcv;->A00` on 386214574), 457's
  * bar, which takes three more parameters, logs 0xdaec6b12 (`LX/0qjw;->A00` on 386314341), and 458's,
- * taking two more booleans, logs 0x9061fdca (`LX/0ydw;->A00` on 386421780).
+ * taking two more booleans, logs 0x9061fdca (`LX/0ydw;->A00` on 386421780). 459's logs the same, and
+ * 460's, taking one more of the comment box's parts, logs 0x69ea661c (`LX/0VIy;->A00` on 386614099,
+ * `LX/0ugz;->A00` on 386614098, `LX/0wbc;->A00` on 386614100).
  */
-internal val REPLY_BAR_TRACE_KEYS = listOf(0x90a9935e.toInt(), 0xdaec6b12.toInt(), 0x9061fdca.toInt())
+internal val REPLY_BAR_TRACE_KEYS = listOf(0x90a9935e.toInt(), 0xdaec6b12.toInt(), 0x9061fdca.toInt(), 0x69ea661c)
 private const val ACTIVITY = "Landroid/app/Activity;"
 
 /** Whether [method] starts the quick reply bar's Compose trace with one of [REPLY_BAR_TRACE_KEYS], as 456's and 457's bars do. */
@@ -74,14 +77,14 @@ private val GIF_REPLY_BRIDGES: List<Pair<String, Pair<List<String>, String>>> = 
 )
 
 /** The GIF reply, or null after the patch log says why, so Save comment photo still goes in. */
-internal fun BytecodePatchContext.gifReplyOrNull(surface: CommentSurface, classes: Map<String, ClassDef>): GifReplyPlan? = try {
+internal fun gifReplyOrNull(surface: CommentSurface, classes: Map<String, ClassDef>): GifReplyPlan? = try {
     findGifReply(surface, classes)
 } catch (unknown: PatchException) {
-    patchLog.warning("${unknown.message}. Save comment photo goes in without Reply with a comment's GIF.")
+    patchLog.info("${unknown.message}. Save comment photo goes in without Reply with a comment's GIF.")
     null
 }
 
-private fun BytecodePatchContext.findGifReply(surface: CommentSurface, classes: Map<String, ClassDef>): GifReplyPlan {
+private fun findGifReply(surface: CommentSurface, classes: Map<String, ClassDef>): GifReplyPlan {
     for (type in listOf(GIF_REPLY_NATIVE, GIF_REPLY_ROW, COMMENT_GIF_REPLY)) {
         if (type !in classes) refuse("missing extension boundary $type")
     }
@@ -178,7 +181,7 @@ private fun BytecodePatchContext.findGifReply(surface: CommentSurface, classes: 
 }
 
 /** Only called after [gifReplyOrNull] found every step and checked every bridge. */
-internal fun BytecodePatchContext.applyGifReply(surface: CommentSurface, plan: GifReplyPlan) {
+internal fun applyGifReply(surface: CommentSurface, plan: GifReplyPlan) {
     val bridges = GIF_REPLY_BRIDGES.associate { (name, shape) -> name to stub(GIF_REPLY_NATIVE, name, shape.first, shape.second) }
     val screen = plan.select.definingClass
     // Reply takes no row model of its own here; it resolves the comment from its IDs, as a tap on Reply does.
@@ -258,7 +261,7 @@ private val literals = setOf(Opcode.CONST, Opcode.CONST_16, Opcode.CONST_HIGH16,
  * label's constant, then at once the icon's constant, handed to the icon builder as its resource.
  * The bar is the class starting its Compose trace, by its label or by its key alone as 456 does.
  */
-private fun BytecodePatchContext.replyBarGif(classes: Map<String, ClassDef>): Pair<Int, Int> {
+private fun replyBarGif(classes: Map<String, ClassDef>): Pair<Int, Int> {
     val keyed = REPLY_BAR_TRACE_KEYS.flatMap { key -> classesLoading(key.toLong()) }.filter { type -> type.methods.any(::startsReplyBarTrace) }
     val bar = (classDefByStrings(REPLY_BAR, StringComparisonType.STARTS_WITH) + keyed).map { it.type }.distinct()
         .mapNotNull { classes[it] }.one("quick reply bar")

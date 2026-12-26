@@ -4,7 +4,6 @@
  */
 package app.morphe.patches.instagram.metaai
 
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoading
@@ -23,12 +22,12 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 internal const val SUMMARY_CARD = "$EXTENSION_PACKAGE/metaai/MetaAi;->summaryCard(Landroid/view/View;)Landroid/view/View;"
 
 /**
- * Instagram 459's layout_high_confidence_module and meta_ai_hcm_search_plugin_layout_v3: the two
+ * Instagram 460's layout_high_confidence_module and meta_ai_hcm_search_plugin_layout_v3: the two
  * kinds of search results row Meta AI's summary card is built in, the same in all three of its builds
- * (aapt2; 458 had 0x7f0e0b27 and 0x7f0e1020, 457 0x7f0e0b31 and 0x7f0e1028, 456 0x7f0e0b2d and 0x7f0e101f,
+ * (aapt2; 459 had 0x7f0e0b22 and 0x7f0e1015, 458 0x7f0e0b27 and 0x7f0e1020, 457 0x7f0e0b31 and 0x7f0e1028, 456 0x7f0e0b2d and 0x7f0e101f,
  * 455 0x7f0e0b2f and 0x7f0e1020, 454 0x7f0e0b2c and 0x7f0e1019), so read them again each update.
  */
-internal val SUMMARY_LAYOUTS = listOf(0x7f0e0b22, 0x7f0e1015)
+internal val SUMMARY_LAYOUTS = listOf(0x7f0e0b23, 0x7f0e1017)
 
 private const val INFLATER = "Landroid/view/LayoutInflater;"
 private const val GROUP = "Landroid/view/ViewGroup;"
@@ -45,7 +44,7 @@ private const val HOLDER_INIT = "<init>(Landroid/view/View;)V"
  * server sent, so the extension only folds them away. Fails unless each layout has one maker that
  * loads it once, and nothing jumps past the hook.
  */
-internal fun BytecodePatchContext.findSummaryRows(): List<HookSite> = SUMMARY_LAYOUTS.map { layout ->
+internal fun findSummaryRows(): List<HookSite> = SUMMARY_LAYOUTS.map { layout ->
     val name = "0x${layout.toString(16)}"
     val makers = classesLoading(layout.toLong()).flatMap { owner ->
         owner.methods.filter { it.makesRow() && it.code().any { instruction -> instruction.literal() == layout } }.map { owner to it }
@@ -82,7 +81,7 @@ internal fun BytecodePatchContext.findSummaryRows(): List<HookSite> = SUMMARY_LA
 }
 
 /** Passes each summary row's view through MetaAi.summaryCard, right after it's inflated. */
-internal fun BytecodePatchContext.foldSummaryRows(rows: List<HookSite>) = rows.forEach { passThrough(it, SUMMARY_CARD) }
+internal fun foldSummaryRows(rows: List<HookSite>) = rows.forEach { passThrough(it, SUMMARY_CARD) }
 
 private fun Method.makesRow(): Boolean =
     parameterTypes.map(CharSequence::toString) == listOf(INFLATER, GROUP) && returnType.startsWith("L") && returnType != ROW_VIEW

@@ -5,9 +5,10 @@
 package app.morphe.patches.instagram.reels.autoscroll
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefForEach
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesCalling
@@ -56,8 +57,8 @@ internal const val AUTO_SCROLL_STORED = "$REEL_AUTO_SCROLL->stored(I)V"
  * a static copy of the check and the Reels viewer's item builder load it too, and none of them is
  * an instance method taking the session and answering a boolean.
  */
-// 459 moved it from 458's 0x8108d1000a325f.
-internal const val AUTOSCROLL_ACTIVE_FLAG = 0x8108c0000a320fL
+// 460 moved it from 459's 0x8108c0000a320f.
+internal const val AUTOSCROLL_ACTIVE_FLAG = 0x8108a3000a31a9L
 
 /** What the plugin's handler for the switches that turn auto scroll on or off logs (0D6m.A00 on 456's 386214574). */
 internal const val AUTOSCROLL_TAP = "instagram_clips_viewer_autoplay_tap"
@@ -110,7 +111,7 @@ private const val USER_SESSION = "Lcom/instagram/common/session/UserSession;"
  * it couldn't find, and nothing is half done.
  */
 @Suppress("unused")
-val keepReelsAutoScrollPatch = bytecodePatch(
+val keepReelsAutoScrollPatch = patch(
     name = "Keep Reels auto scroll on",
     description = "Keeps Instagram's auto scroll in Reels turned on after you leave Reels or restart Instagram, " +
         "until you turn it off yourself. It can also move on to the next reel when one ends on accounts where " +
@@ -199,7 +200,7 @@ internal class MemoryRead(val method: MethodSite, val index: Int, val register: 
  * Fails when any of them isn't there, or there's more than one, since that's an update this patch
  * hasn't seen.
  */
-internal fun BytecodePatchContext.findReelAutoScroll(): ReelAutoScrollSites {
+internal fun findReelAutoScroll(): ReelAutoScrollSites {
     val checks = methodsLoadingWide(AUTOSCROLL_ACTIVE_FLAG).filter {
         !it.isStatic() && it.returnType == "Z" && it.parameters() == listOf(USER_SESSION)
     }
@@ -350,7 +351,7 @@ internal fun BytecodePatchContext.findReelAutoScroll(): ReelAutoScrollSites {
  * [AUTO_SCROLL_ANSWER], and every return of the getter through [AUTO_SCROLL_SAVED], at the return's
  * own label, so a branch straight to a return passes through it too.
  */
-internal fun BytecodePatchContext.keepReelAutoScroll(sites: ReelAutoScrollSites) {
+internal fun keepReelAutoScroll(sites: ReelAutoScrollSites) {
     val duration = mutable(sites.timer.method)
     sites.timer.keeps.sortedByDescending { it.after }.forEach { kept ->
         duration.addInstructions(kept.after, "invoke-static/range { v${kept.register} .. v${kept.register + 1} }, $AUTO_SCROLL_TIMER_SET")
@@ -476,7 +477,7 @@ private fun Method.requireKeepsChoice(setter: Method, memory: FieldReference): L
     return kept
 }
 
-private fun BytecodePatchContext.mutable(site: MethodSite): MutableMethod =
+private fun mutable(site: MethodSite): MutableMethod =
     mutableClassDefBy(site.definingClass).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }

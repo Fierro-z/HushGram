@@ -47,8 +47,8 @@ class StorySpeedHookTest {
     }
 
     /**
-     * On 459.0.0.47.68's arm64 build the patch finds the player's speed setter (HQt on 0RBg; 458's HWg
-     * on 0RWm) and the viewer's callback for a story's video starting (GZ0; 458's Gex), puts the hook in front of its return,
+     * On 460.0.0.45.74's arm64 build the patch finds the player's speed setter (Hb5 on 0OrQ; 459's HQt
+     * on 0RBg) and the viewer's callback for a story's video starting (GiB; 459's GZ0), puts the hook in front of its return,
      * fills every stub and tells the extension after each binder's put.
      */
     @Test
@@ -58,10 +58,10 @@ class StorySpeedHookTest {
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
                 val sites = builds(bundle, bundle.name)
-                if (version == "459.0.0.47.68") {
+                if (version == "460.0.0.45.74") {
                     assertEquals(
                         "${bundle.name}: the player, the speed setter and the callback",
-                        listOf("LX/0RBg;", "HQt", "GZ0"),
+                        listOf("LX/0OrQ;", "Hb5", "GiB"),
                         listOf(sites.playerInterface, sites.setter, sites.playing),
                     )
                     assertEquals("${bundle.name}: the one binder", 1, sites.pages.binds.size)
@@ -82,8 +82,8 @@ class StorySpeedHookTest {
     fun aSecondRunRefuses() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val context = PatchContexts.of(classes(bundle))
-        context.hookStorySpeed(context.findStorySpeed())
-        val failure = assertThrows(PatchException::class.java) { context.findStorySpeed() }
+        hookStorySpeed(findStorySpeed())
+        val failure = assertThrows(PatchException::class.java) { findStorySpeed() }
         assertTrue(failure.message, failure.message!!.contains("already calls $STORY_SPEED"))
     }
 
@@ -96,12 +96,12 @@ class StorySpeedHookTest {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val context = PatchContexts.of(classes(bundle))
         // See who a story mentions first, the way its hookStoryBinds writes its call.
-        for (bind in context.findStoryPages("test").binds) {
+        for (bind in findStoryPages("test").binds) {
             context.mutableClassDefBy(bind.type).methods.single { it.name == bind.name && it.parameters() == bind.parameters }
                 .addInstructions(bind.index + 1, "invoke-static { v${bind.page}, v${bind.item} }, $BIND")
         }
-        val found = context.findStorySpeed()
-        context.hookStorySpeed(found)
+        val found = findStorySpeed()
+        hookStorySpeed(found)
         for (bind in found.pages.binds) {
             val code = context.mutableClassDefBy(bind.type).methods
                 .single { it.name == bind.name && it.parameters() == bind.parameters }.code()
@@ -112,7 +112,7 @@ class StorySpeedHookTest {
             assertEquals("${bind.type}->${bind.name}'s other call follows", BIND, code[at + 1].reference())
         }
         // And the other way round: See who a story mentions finds the same binders after this patch.
-        assertEquals(found.pages.binds.size, context.findStoryPages("test").binds.size)
+        assertEquals(found.pages.binds.size, findStoryPages("test").binds.size)
     }
 
     /** A build the patch can't read fails before anything is written. */
@@ -132,7 +132,7 @@ class StorySpeedHookTest {
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
             val before = classes.associate { c -> c.type to c.methods.sumOf { it.code().size } }
-            val failure = assertThrows(expected, PatchException::class.java) { context.findStorySpeed() }
+            val failure = assertThrows(expected, PatchException::class.java) { findStorySpeed() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val after = classes.associate { c -> c.type to context.classDefBy(c.type).methods.sumOf { it.code().size } }
             assertEquals("$expected: something was written", before, after)
@@ -142,8 +142,8 @@ class StorySpeedHookTest {
     private fun builds(bundle: File, label: String): StorySpeedSites {
         val classes = classes(bundle)
         val context = PatchContexts.of(classes)
-        val sites = context.findStorySpeed()
-        context.hookStorySpeed(sites)
+        val sites = findStorySpeed()
+        hookStorySpeed(sites)
 
         val viewer = classes.single { it.type == REEL_VIEWER_FRAGMENT }
         val stockCallback = viewer.methods.single { it.name == sites.playing && it.parameters() == sites.playingParameters }

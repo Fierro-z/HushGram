@@ -8,18 +8,21 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
 import java.util.WeakHashMap;
 
 import app.hushgram.extension.instagram.misc.GlassReelsHide;
+import app.hushgram.extension.instagram.misc.GlassTabBar;
 import app.hushgram.extension.instagram.settings.FamilyNames;
 import app.hushgram.extension.instagram.settings.Settings;
 import app.hushgram.extension.instagram.stories.StoryButtonsRoom;
@@ -445,21 +448,26 @@ public final class ReelFill {
      * box when it shows and above the system's bars at the bottom; with three-button navigation the
      * room loses the button bar's height, so the band above is too short for the header, and the frame
      * then shrinks to fit between them, keeping 9:16 and at least {@link #LEAST_SHRINK} of its height.
-     * Null keeps it centered: no header on top of it, or no room below to move into.
+     * A centered frame clear of the header that runs over the reply box or the bars moves up to end over
+     * them, as far as the header lets it, and shrinks the same way past that.
+     * Null keeps it centered: clear of the header and of what's below, or no room to move into.
      */
     @Nullable
     private static FrameLayout.LayoutParams belowHeader(View frame, View room, int roomHeight, int height) {
         int header = StoryButtonsRoom.headerBottomIn(room, frame);
-        if (header == Integer.MIN_VALUE) return null;
         int padTop = room.getPaddingTop();
         int centered = padTop + (roomHeight - padTop - room.getPaddingBottom() - height) / 2;
-        if (header <= centered) return null;
         int bottom = Math.min(roomHeight - room.getPaddingBottom(),
                 Math.min(StoryButtonsRoom.footerTopIn(room, frame), roomHeight - StoryButtonsRoom.barsOver(room)));
+        // A centered story clear of the header can still run over the reply box or the button bar below it, as on a
+        // page that runs behind three-button navigation with its reply row padded for it: it moves up to end over
+        // them, and below the header still (#1076).
+        if (header <= centered && centered + height <= bottom) return null;
+        int ceiling = Math.max(padTop, header);
         int width = ViewGroup.LayoutParams.MATCH_PARENT;
-        int top = header;
+        int top = Math.max(ceiling, Math.min(centered, bottom - height));
         if (top + height > bottom) {
-            int fits = bottom - header;
+            int fits = bottom - ceiling;
             if (fits >= height * LEAST_SHRINK) {
                 width = Math.round(fits * REEL_SHAPE);
                 height = fits;
@@ -484,6 +492,22 @@ public final class ReelFill {
         Object holder = StoryWhole.FRAMES.get(frame);
         Boolean bound = holder == null ? null : SHARED_REELS.get(holder);
         return bound != null ? bound : SHARED_FRAMES.containsKey(frame);
+    }
+
+    /**
+     * Whether [card], a story's card, holds a frame still laid out whole ({@link #keptWhole}): Show the whole
+     * story or a shared reel or post under Stories fill the screen, which {@link #belowHeader} already keeps
+     * clear of the header and the reply box (#1076). Main thread only, as the layouts are.
+     */
+    public static boolean holdsWholeFrame(View card) {
+        if (PLACERS.isEmpty()) return false;
+        for (View frame : new ArrayList<>(PLACERS.keySet())) {
+            if (frame == null || !keptWhole(frame)) continue;
+            for (ViewParent at = frame.getParent(); at instanceof View; at = at.getParent()) {
+                if (at == card) return true;
+            }
+        }
+        return false;
     }
 
     /** Has [view], a frame laid out whole, keep its layout up to each draw. */
@@ -624,12 +648,14 @@ public final class ReelFill {
 
     /**
      * Whether the Reels tab's viewer gets the tab bar's height: a Reels auto-hide, which slides the bar
-     * away (Instagram's own bar or the glass one), or reels run behind the floating glass bar.
+     * away (Instagram's own bar or the glass one), or reels run behind the floating glass bar or Instagram's
+     * own floating one (#1187).
      */
     static boolean tabBarRoom() {
         GlassReelsHide hide = Settings.GLASS_TAB_BAR_REELS_HIDE.get();
         return (hide != null && hide != GlassReelsHide.NEVER)
                 || (Settings.GLASS_TAB_BAR.get() && Settings.GLASS_TAB_BAR_FLOAT.get()
-                        && Settings.GLASS_TAB_BAR_REELS_BEHIND.get());
+                        && Settings.GLASS_TAB_BAR_REELS_BEHIND.get())
+                || GlassTabBar.reelsBehindThePlainBar();
     }
 }

@@ -7,6 +7,7 @@ package app.morphe.patches.instagram.download.profile
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
@@ -30,6 +31,8 @@ import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import app.morphe.patches.instagram.misc.extension.NAMED_USER as USER
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -43,6 +46,8 @@ import java.io.File
  * bar's bind, and the bar with the profile screen right after each call that binds it.
  */
 class ProfileExtrasHookTest {
+    private val OUTLINED_BIND = "outlinedBind"
+
     @Test
     fun theHooksAreInTheExtension() {
         val declared = ExtensionDex.classDef(PROFILE_EXTRAS).methods
@@ -53,7 +58,7 @@ class ProfileExtrasHookTest {
 
     @Test
     fun aBuildThePatchCantReadFailsBeforeAnythingChanges() {
-        val noBar = assertThrows(PatchException::class.java) { PatchContexts.of(listOf(ExtensionDex.classDef(PROFILE_EXTRAS))).findProfileExtras() }
+        val noBar = assertThrows(PatchException::class.java) { PatchContexts.of(listOf(ExtensionDex.classDef(PROFILE_EXTRAS))).let { _ -> findProfileExtras() } }
         assertTrue(noBar.message, noBar.message!!.contains("this Instagram build has no $PROFILE_ACTION_BAR"))
     }
 
@@ -62,7 +67,7 @@ class ProfileExtrasHookTest {
     fun aStaticBindFailsThePatch() {
         val bundle = Fixtures.files { it.extension == "apks" }.first()
         val bar = FixtureDex.classes(bundle, setOf(PROFILE_ACTION_BAR)).getValue(PROFILE_ACTION_BAR)
-        val stock = assertThrows(PatchException::class.java) { PatchContexts.of(listOf(bar)).findProfileExtras() }
+        val stock = assertThrows(PatchException::class.java) { PatchContexts.of(listOf(bar)).let { _ -> findProfileExtras() } }
         assertTrue("the real bind passes: ${stock.message}", stock.message!!.contains("this Instagram build has no $USER_DETAIL"))
         val static = ImmutableClassDef(
             bar.type, bar.accessFlags, bar.superclass, bar.interfaces, bar.sourceFile, bar.annotations, bar.fields,
@@ -73,7 +78,7 @@ class ProfileExtrasHookTest {
                 )
             },
         )
-        val refused = assertThrows(PatchException::class.java) { PatchContexts.of(listOf(static)).findProfileExtras() }
+        val refused = assertThrows(PatchException::class.java) { PatchContexts.of(listOf(static)).let { _ -> findProfileExtras() } }
         assertTrue(refused.message, refused.message!!.contains("isn't an instance method whose first argument is an object"))
     }
 
@@ -96,31 +101,48 @@ class ProfileExtrasHookTest {
     }
 
     /**
-     * 459's armeabi-v7a 386513438 binds the bar in a static of the profile screen handed the bar and the
-     * screen (A0e, called from A0r with the bar read off A0N): the tie is that static's bind, with the
-     * screen its second parameter. A caller handing it a bar from anywhere else fails the patch.
+     * 459's armeabi-v7a 386513438 and x86 386513440 bound the bar in a static of the profile screen handed
+     * the bar and the screen. All three 460 builds bind it in the screen's own A0g, so the static is written
+     * here around that bind: the tie is the static's, with the screen its second parameter. A caller handing
+     * it a bar from anywhere else fails the patch.
      */
     @Test
     fun aBindInAStaticOfTheScreenIsTiedThroughWhatItsCallersHandIt() {
-        val bundle = Fixtures.otherBuilds().single { it.parentFile.name.endsWith("-386513438") }
+        val bundle = Fixtures.otherBuilds().single { it.parentFile.name.endsWith("-386614098") }
+        val stock = contextOf(bundle).let { _ -> findProfileExtras() }
         val context = contextOf(bundle)
-        val site = context.findProfileExtras()
-        val outlined = site.ties.single { it.owner == USER_DETAIL && it.parameters.take(2) == listOf(PROFILE_ACTION_BAR, USER_DETAIL) }
+        context.outlineTheBind(stock)
+        val outlined = findProfileExtras().ties.single { it.owner == USER_DETAIL }
+        assertEquals("the tie is the static's", OUTLINED_BIND to listOf(PROFILE_ACTION_BAR, USER_DETAIL), outlined.method to outlined.parameters)
         val helper = context.method(outlined.owner, outlined.method, outlined.parameters)
-        assertTrue("the tie's method is static", AccessFlags.STATIC.isSet(helper.accessFlags))
         assertEquals("the screen is its second parameter", helper.implementation!!.registerCount - outlined.parameters.size + 1, outlined.screen)
 
         val refusing = contextOf(bundle)
-        val caller = refusing.mutableClassDefBy(USER_DETAIL).methods.first { method ->
-            method.code().any { it.referenceText()?.startsWith("$USER_DETAIL->${outlined.method}(") == true }
-        }
+        val caller = refusing.outlineTheBind(stock)
         val steps = caller.code()
         val call = steps.indexOfFirst { it.referenceText()?.startsWith("$USER_DETAIL->${outlined.method}(") == true }
         val handed = steps[call].arguments().first()
         val read = (call - 1 downTo 0).first { steps[it].opcode == Opcode.IGET_OBJECT && (steps[it] as TwoRegisterInstruction).registerA == handed }
         caller.replaceInstruction(read, "const/16 v$handed, 0x0")
-        val refused = assertThrows(PatchException::class.java) { refusing.findProfileExtras() }
+        val refused = assertThrows(PatchException::class.java) { findProfileExtras() }
         assertTrue(refused.message, refused.message!!.contains("doesn't hand $USER_DETAIL->${outlined.method} the bar read off"))
+    }
+
+    /** Moves the screen's own bind of [stock] into a static of the screen handed the bar and the screen, and answers the method that now calls it. */
+    private fun BytecodePatchContext.outlineTheBind(stock: ProfileExtrasSite): MutableMethod {
+        val tie = stock.ties.single { it.owner == USER_DETAIL }
+        val caller = method(tie.owner, tie.method, tie.parameters)
+        caller.replaceInstruction(tie.call, "invoke-static { v${tie.bar}, v${tie.screen} }, $USER_DETAIL->$OUTLINED_BIND($PROFILE_ACTION_BAR$USER_DETAIL)V")
+        val words = stock.parameters.size + 1
+        val outlined = MutableMethod(ImmutableMethod(
+            USER_DETAIL, OUTLINED_BIND, listOf(PROFILE_ACTION_BAR, USER_DETAIL).map { ImmutableMethodParameter(it, null, null) }, "V",
+            AccessFlags.PUBLIC.value or AccessFlags.STATIC.value or AccessFlags.FINAL.value, null, null,
+            ImmutableMethodImplementation(words + 2, emptyList(), null, null),
+        ))
+        outlined.addInstructions(0, "move-object v0, p0\n" + (1 until words).joinToString("") { "const/4 v$it, 0x0\n" } +
+            "invoke-virtual/range { v0 .. v${words - 1} }, $PROFILE_ACTION_BAR->${stock.name}(${stock.parameters.joinToString("")})${stock.returnType}\nreturn-void")
+        mutableClassDefBy(USER_DETAIL).methods.add(outlined)
+        return caller
     }
 
     /** The bar, the profile screen and its model, every class calling the bar, and what the account read and About this account go through. */
@@ -139,13 +161,13 @@ class ProfileExtrasHookTest {
     private fun hooks(bundle: File, label: String) {
         val USER = FixtureDex.models(bundle).user
         val context = contextOf(bundle)
-        val site = context.findProfileExtras()
+        val site = findProfileExtras()
         assertTrue("$label: a caller binds the bar", site.ties.isNotEmpty())
 
         val binderBefore = NeutralNativePath(context.method(PROFILE_ACTION_BAR, site.name, site.parameters))
         val tiesBefore = site.ties.associateWith { NeutralNativePath(context.method(it.owner, it.method, it.parameters)) }
 
-        context.applyProfileExtras(site)
+        applyProfileExtras(site)
 
         val binder = context.method(PROFILE_ACTION_BAR, site.name, site.parameters)
         val code = binder.code()

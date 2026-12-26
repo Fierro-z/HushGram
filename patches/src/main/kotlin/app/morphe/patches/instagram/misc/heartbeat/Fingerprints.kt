@@ -5,7 +5,6 @@
 package app.morphe.patches.instagram.misc.heartbeat
 
 import app.morphe.patcher.Fingerprint
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.string
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -55,7 +54,7 @@ internal const val BG_FETCH_WORK_FAILED = "scheduleJobWithWorkManager() failed: 
  * through the Redex string pool too, since 450's builds pool strings differently from build to build.
  * The class and the job list come last: 458 put what woke the fetch ahead of them.
  */
-internal fun BytecodePatchContext.findBgFetchScheduler(): MutableMethod {
+internal fun findBgFetchScheduler(): MutableMethod {
     val found = classesLoadingString(BG_FETCH_JOB_FAILED).flatMap { owner ->
         owner.methods.filter { method ->
             AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" &&
@@ -77,9 +76,9 @@ internal const val ACCOUNT_AUTHENTICATOR = "Landroid/accounts/AbstractAccountAut
 /**
  * Instagram's account authenticator's hasFeatures (#341), which returns null without ever answering, so
  * Android's account service stays bound to Instagram until its own timeout. The framework names the method
- * and its inputs, and Instagram has one authenticator, LX/0e2E; on 459.0.0.47.68's arm64 build 386513489
- * (LX/0d3b; on 457's, LX/0e6d; on 458's). Since 458 it answers by itself (a booleanResult, whose key 459
- * reads from a string pool); the extension's answer still comes first.
+ * and its inputs, and Instagram has one authenticator, LX/0e3g; on 460.0.0.45.74's arm64 build 386614099
+ * (LX/0e2E; on 459's, LX/0e6d; on 458's). Since 458 it answers by itself (a booleanResult, whose key
+ * comes from a string pool since 459); the extension's answer still comes first.
  */
 internal object AccountFeaturesFingerprint : Fingerprint(
     name = "hasFeatures",
@@ -109,7 +108,7 @@ internal const val GALLERY_SCAN_CAPPED = "max scans per session reached: "
  * up. An instance method with no inputs that logs both messages and names the scan job's class. Found
  * through the Redex string pool, since builds pool strings differently.
  */
-internal fun BytecodePatchContext.findGalleryScanScheduler(): MutableMethod {
+internal fun findGalleryScanScheduler(): MutableMethod {
     val found = classesLoadingString(GALLERY_SCAN_QUEUED).flatMap { owner ->
         owner.methods.filter { method ->
             !AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" && method.parameterTypes.isEmpty() &&
@@ -147,7 +146,7 @@ internal const val LEAVE_PREFETCH_JOB_CLASS = "job_class"
  * the delay and the job class as it queues. Found through the Redex string pool, since builds pool strings
  * differently.
  */
-internal fun BytecodePatchContext.findLeavePrefetchScheduler(): MutableMethod {
+internal fun findLeavePrefetchScheduler(): MutableMethod {
     val found = classesLoadingString(LEAVE_PREFETCH_OBSERVER).flatMap { owner ->
         owner.methods.filter { method ->
             AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "V" &&

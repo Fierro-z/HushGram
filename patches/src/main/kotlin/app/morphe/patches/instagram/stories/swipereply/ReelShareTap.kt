@@ -5,10 +5,10 @@
 package app.morphe.patches.instagram.stories.swipereply
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -68,7 +68,8 @@ private const val SHARED_REEL_WEAK = "Ljava/lang/ref/WeakReference;"
  * View, ReelItem, x, String, float, float, on 386513489), which loads [REEL_SHARE_MARK] too. The tap
  * hands the reel on to it in one direct call, and so does the controller's newer sticker tap (Exg),
  * with the same source. When the tap has no listener call of its own, the guard goes in front of the
- * helper's, so a tap down either path asks.
+ * helper's, so a tap down either path asks. 460 hands the tap one more object, right before its flag
+ * (0504.A02 on 386614099, 0Ao3 on 386614098, 05MW on 386614100), and its helper is A04.
  *
  * The extension reaches the story viewer through StoryReelShareReader's stubs, which the patch fills:
  * the fragment the controller keeps in its one WeakReference field (A0D, ReelViewerFragment while a
@@ -94,9 +95,9 @@ internal class ReelShareSite(
  * Finds the sticker controller's shared reel call, or null after the patch log says why, so the rest
  * of Stop swipe up to reply still goes in. Throws when the extension lacks the hook or its stubs.
  */
-internal fun BytecodePatchContext.findReelShareTap(): ReelShareSite? {
+internal fun findReelShareTap(): ReelShareSite? {
     fun skip(why: String): ReelShareSite? {
-        patchLog.warning("$SHARED_REEL: $why. A tap on a reel shared in a story still opens the reel.")
+        patchLog.info("$SHARED_REEL: $why. A tap on a reel shared in a story still opens the reel.")
         return null
     }
     val hook = classDefByOrNull(STORY_REEL_SHARE) ?: throw PatchException("$SHARED_REEL: the extension has no $STORY_REEL_SHARE")
@@ -113,7 +114,7 @@ internal fun BytecodePatchContext.findReelShareTap(): ReelShareSite? {
         classDef.methods.filter { it.isStickerTap() && loadsString(it, REEL_SHARE_MARK) }
     }
     val tap = taps.singleOrNull()
-        ?: return skip("expected one sticker tap, an instance (View, object, Interactive, boolean)V method loading \"$REEL_SHARE_MARK\", found ${taps.size}")
+        ?: return skip("expected one sticker tap, an instance (View, object, Interactive, boolean)V method, or 460's with an object before the boolean, loading \"$REEL_SHARE_MARK\", found ${taps.size}")
     val opener = if (tap.sharedReelCode().any { it.opensSharedReel() }) tap else {
         val helpers = helpersOpeningSharedReels(tap)
         helpers.singleOrNull() ?: return skip(
@@ -153,7 +154,7 @@ internal fun BytecodePatchContext.findReelShareTap(): ReelShareSite? {
  * The controller's own instance methods [tap] hands on to in a direct call that hand a shared reel to a
  * listener themselves (0704.A02(View, ReelItem, x, String, float, float) on 386513489).
  */
-private fun BytecodePatchContext.helpersOpeningSharedReels(tap: Method): List<Method> {
+private fun helpersOpeningSharedReels(tap: Method): List<Method> {
     val called = tap.sharedReelCode()
         .filter { it.opcode == Opcode.INVOKE_DIRECT || it.opcode == Opcode.INVOKE_DIRECT_RANGE }
         .mapNotNull { (it as ReferenceInstruction).reference as? MethodReference }
@@ -172,9 +173,9 @@ private fun BytecodePatchContext.helpersOpeningSharedReels(tap: Method): List<Me
  * register range, its answer into the free local, and a yes jumps to the return after the call. Then
  * fills the extension's stubs to read the controller's fragment and to tell the story viewer apart.
  */
-internal fun BytecodePatchContext.pauseOnSharedReelTap(site: ReelShareSite) {
+internal fun pauseOnSharedReelTap(site: ReelShareSite) {
     val tap = mutableClassDefBy(site.type).methods.single { it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters }
-    tap.addInstructionsWithLabels(
+    tap.addInstructions(
         site.call,
         """
             invoke-static/range { v${site.holder} .. v${site.holder} }, $REEL_SHARE_TAP
@@ -204,11 +205,12 @@ internal fun BytecodePatchContext.pauseOnSharedReelTap(site: ReelShareSite) {
     )
 }
 
-/** The sticker controller's tap: an instance (View, object, Interactive, boolean)V method. */
+/** The sticker controller's tap: an instance (View, object, Interactive, boolean)V method, or 460's with one more object before the boolean. */
 private fun Method.isStickerTap(): Boolean {
     val parameters = parameterTypes.map(CharSequence::toString)
-    return !AccessFlags.STATIC.isSet(accessFlags) && implementation != null && returnType == "V" && parameters.size == 4 &&
-        parameters[0] == "Landroid/view/View;" && parameters[1].startsWith("L") && parameters[2] == SHARED_REEL_INTERACTIVE && parameters[3] == "Z"
+    return !AccessFlags.STATIC.isSet(accessFlags) && implementation != null && returnType == "V" && parameters.size in 4..5 &&
+        parameters[0] == "Landroid/view/View;" && parameters[1].startsWith("L") && parameters[2] == SHARED_REEL_INTERACTIVE &&
+        (parameters.size == 4 || parameters[3].startsWith("L")) && parameters.last() == "Z"
 }
 
 /** An interface call handing a listener the reel, its model, where the tap was and where it came from. */

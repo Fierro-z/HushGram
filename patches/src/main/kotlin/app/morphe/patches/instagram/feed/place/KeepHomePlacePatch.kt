@@ -6,11 +6,11 @@ package app.morphe.patches.instagram.feed.place
 
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.smali.ExternalLabel
 import app.morphe.patches.instagram.feed.sound.writesReaching
@@ -23,6 +23,7 @@ import app.morphe.patches.instagram.misc.extension.loadsConstString
 import app.morphe.patches.instagram.misc.extension.localRegisterCount
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
+import app.morphe.patches.instagram.stories.tray.floatingTrayGuardPatch
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -62,16 +63,19 @@ internal const val MIN_TIME_AWAY = "MinTimeAway"
 
 private const val USER_SESSION = "Lcom/instagram/common/session/UserSession;"
 private const val INTEGER = "Ljava/lang/Integer;"
+private const val ENUM = "Ljava/lang/Enum;"
 private const val LONG = "Ljava/lang/Long;"
 
 private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
 
 /**
  * Home's warm-start check: the instance `(Integer)Z` that loads [HOT_START_TRACE] and [MIN_TIME_AWAY].
- * 455 folds it into the warm start itself, an `(Integer)V` (`LX/06lQ;->A0e` on 386113969).
+ * 455 folds it into the warm start itself, an `(Integer)V` (`LX/06lQ;->A0e` on 386113969), and 460 makes
+ * the way Home was opened an enum of its own, so it's an `(enum)V` (`LX/02rI;->A0g` on 386614099).
+ * [findHomePlaceSite] looks at the parameter's class.
  */
 internal object HomeHotStartFingerprint : Fingerprint(
-    parameters = listOf("Ljava/lang/Integer;"),
+    parameters = listOf("L"),
     custom = { method, _ ->
         (method.returnType == "Z" || method.returnType == "V") &&
             method.loadsConstString(HOT_START_TRACE) && method.loadsConstString(MIN_TIME_AWAY)
@@ -132,17 +136,22 @@ internal object AppResetReturnFingerprint : Fingerprint(
  * timer's method and returns when it says to skip, and hands the reset picked on return to the
  * extension, which gives back null (no reset) while the switch is on.
  *
+ * Instagram floats the Stories tray over Home on a return only when it didn't reload the feed, and then
+ * scrolls the post you were on down below the tray. With every reload stopped, every return did that, so
+ * the patch names the floating tray guard, and with the switch on the tray stays in its row on a return
+ * (#1163).
+ *
  * Found and checked before anything changes: a build that differs stops the patch naming what it
  * couldn't find.
  */
 @Suppress("unused")
-val keepHomePlacePatch = bytecodePatch(
+val keepHomePlacePatch = patch(
     name = "Keep your place in Home",
     description = "Coming back to Instagram leaves Home on the post you were on, however long you were away, " +
         "instead of reloading it and jumping to the top. Starts off. Turn it on in HushGram settings > Feed.",
 ) {
     category("Feed")
-    dependsOn(settingsPatch, instagramExtensionPatch)
+    dependsOn(settingsPatch, instagramExtensionPatch, floatingTrayGuardPatch)
     compatibleWith(*AppCompatibilities.instagram())
 
     execute {
@@ -191,12 +200,13 @@ internal class HomePlaceSite(
  * - Nothing jumps to the instruction after the log call. A value past v15 is copied to a local
  *   nothing reads afterwards, so the hook can hand both over without a range call.
  */
-internal fun BytecodePatchContext.findHomePlaceSite(): HomePlaceSite {
+internal fun findHomePlaceSite(): HomePlaceSite {
     val checks = HomeHotStartFingerprint.matchAllOrNull().orEmpty().map { it.method }
         .filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.implementation != null }
+        .filter { method -> method.parameterTypes.single().toString().let { it == INTEGER || classDefByOrNull(it)?.superclass == ENUM } }
         .distinctBy { it.definingClass + it.name }
     val check = checks.singleOrNull()
-        ?: refuse("expected one (Integer)Z or (Integer)V loading \"$HOT_START_TRACE\" and \"$MIN_TIME_AWAY\", found ${checks.size}")
+        ?: refuse("expected one (Integer or enum)Z or V loading \"$HOT_START_TRACE\" and \"$MIN_TIME_AWAY\", found ${checks.size}")
     val where = "${check.definingClass}->${check.name}"
     val code = check.implementation?.instructions?.toList().orEmpty()
     val calls = code.indices.filter { at ->
@@ -255,7 +265,7 @@ private val OBJECT_MOVES = setOf(Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, 
  * [TIME_AWAY] and put its answer back in the same pair, so the call and everything after it reads
  * the time the extension gave. The later site goes in first so the earlier index still holds.
  */
-internal fun BytecodePatchContext.keepHomePlace(site: HomePlaceSite) {
+internal fun keepHomePlace(site: HomePlaceSite) {
     val method = mutable(site.check)
     val copies = site.copies.joinToString("\n") { (to, from) -> "move-object/from16 v$to, v$from" }
     method.addInstructions(
@@ -283,7 +293,7 @@ internal fun BytecodePatchContext.keepHomePlace(site: HomePlaceSite) {
  * instance method matches [HomeBackgroundReloadFingerprint], it has a local to read the answer
  * into, and nothing jumps back to its first instruction.
  */
-internal fun BytecodePatchContext.findBackgroundReloadAlarm(): Method {
+internal fun findBackgroundReloadAlarm(): Method {
     val alarms = HomeBackgroundReloadFingerprint.matchAllOrNull().orEmpty().map { it.method }
         .filter { !AccessFlags.STATIC.isSet(it.accessFlags) && it.implementation != null }
         .distinctBy { it.definingClass + it.name }
@@ -299,7 +309,7 @@ internal fun BytecodePatchContext.findBackgroundReloadAlarm(): Method {
  * First thing in the alarm, ask [SKIP_BACKGROUND_RELOAD] and return when it says to skip. No local
  * is live yet at the top, so v0 is free.
  */
-internal fun BytecodePatchContext.holdBackgroundReload(alarm: Method) = returnFirstWhen(alarm, SKIP_BACKGROUND_RELOAD)
+internal fun holdBackgroundReload(alarm: Method) = returnFirstWhen(alarm, SKIP_BACKGROUND_RELOAD)
 
 /**
  * The app reset's timer method and, in [FOREGROUNDED], the index of the `move-result-object` that
@@ -312,10 +322,12 @@ internal class AppResetSite(val timer: Method, val foregrounded: Method, val pic
  * - One static method matches [AppResetTimerFingerprint], it has a local to read the answer into,
  *   and nothing jumps back to its first instruction. Its second parameter is the reset's type.
  * - One [FOREGROUNDED] matches [AppResetReturnFingerprint], and it makes one call that takes a
- *   double and answers the reset's type, straight into a `move-result-object`.
+ *   double and answers the reset's type, straight into a `move-result-object`. 460 hands that call
+ *   the double in a request it builds right there (`LX/02lW;->A07(LX/02lX;)` on 386614099, the
+ *   request made by its `(double, ...)` constructor in the same method).
  * - Nothing jumps to the instruction after that, so every path that took the reset passes the hook.
  */
-internal fun BytecodePatchContext.findAppReset(): AppResetSite {
+internal fun findAppReset(): AppResetSite {
     val timers = AppResetTimerFingerprint.matchAllOrNull().orEmpty().map { it.method }
         .filter { it.implementation != null }
         .distinctBy { it.name + it.parameterTypes.joinToString() }
@@ -332,9 +344,12 @@ internal fun BytecodePatchContext.findAppReset(): AppResetSite {
     val foregrounded = returns.singleOrNull() ?: refuse("expected one $FOREGROUNDED()V on $BACKSTACK_MANAGER, found ${returns.size}")
     val where = "${foregrounded.definingClass}->${foregrounded.name}"
     val code = foregrounded.implementation?.instructions?.toList().orEmpty()
+    val requests = code.mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
+        .filter { it.name == "<init>" && it.parameterTypes.firstOrNull()?.toString() == "D" }.mapTo(mutableSetOf()) { it.definingClass }
     val picks = code.indices.filter { at ->
         val called = (code[at] as? ReferenceInstruction)?.reference as? MethodReference
-        called != null && called.returnType == planType && called.parameterTypes.map(Any::toString) == listOf("D")
+        called != null && called.returnType == planType &&
+            called.parameterTypes.singleOrNull()?.toString().let { it == "D" || it in requests }
     }
     val pick = picks.singleOrNull() ?: refuse("expected $where to pick its reset with one (double)$planType call, found ${picks.size}")
     val result = code.getOrNull(pick + 1)
@@ -348,7 +363,7 @@ internal fun BytecodePatchContext.findAppReset(): AppResetSite {
  * after the reset picked on return lands, hand it to [APP_RESET_PLAN] and put what comes back, cast
  * to the reset's type, in the same register. A range call hands it over from any register.
  */
-internal fun BytecodePatchContext.holdAppReset(site: AppResetSite) {
+internal fun holdAppReset(site: AppResetSite) {
     returnFirstWhen(site.timer, SKIP_APP_RESET)
     mutable(site.foregrounded).addInstructions(
         site.picked + 1,
@@ -361,9 +376,9 @@ internal fun BytecodePatchContext.holdAppReset(site: AppResetSite) {
 }
 
 /** First thing in [target], ask [hook] and return when it answers true. No local is live yet at the top, so v0 is free. */
-private fun BytecodePatchContext.returnFirstWhen(target: Method, hook: String) {
+private fun returnFirstWhen(target: Method, hook: String) {
     val method = mutable(target)
-    method.addInstructionsWithLabels(
+    method.addInstructions(
         0,
         """
             invoke-static { }, $hook
@@ -375,7 +390,7 @@ private fun BytecodePatchContext.returnFirstWhen(target: Method, hook: String) {
     )
 }
 
-private fun BytecodePatchContext.mutable(method: Method): MutableMethod =
+private fun mutable(method: Method): MutableMethod =
     mutableClassDefBy(method.definingClass).methods.single {
         it.name == method.name && it.parameterTypes.map(Any::toString) == method.parameterTypes.map(Any::toString) &&
             it.returnType == method.returnType

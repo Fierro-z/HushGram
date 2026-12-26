@@ -5,9 +5,11 @@
 package app.morphe.patches.instagram.metaai
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.feed.emptiedPageHeaderPatch
 import app.morphe.patches.instagram.feed.filterParsedFeedItems
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
@@ -63,6 +65,7 @@ private const val STRING_HASH = "Ljava/lang/String;->hashCode()I"
 /** Two strings only the search results page's bottom bar setup holds on 449. */
 internal val FOLLOW_UP_SETUP = listOf("keyboardHeightChangeDetector", "bottomSearchSuggestionPillsHelper")
 private const val FIND_VIEW = "Landroid/view/View;->findViewById(I)Landroid/view/View;"
+private const val REQUIRE_VIEW = "Landroid/view/View;->requireViewById(I)Landroid/view/View;"
 private const val INFLATE = "Landroid/view/ViewStub;->inflate()Landroid/view/View;"
 private const val VIEW_STUB = "Landroid/view/ViewStub;"
 
@@ -87,8 +90,8 @@ private const val VIEW = "Landroid/view/View;"
  * 0x81063c00111e3b, 0x8103e60006103b, 0x8103e4001b1031 and 0x811616000174d6, 453
  * 0x81066200111e66, 0x81040000061068, 0x8103fe001b105e and 0x81166400017394).
  */
-// 459 moved them from 458's 0x81061700111d52, 0x8103cf00060fbb, 0x8103cd001b0fb1 and 0x81156c000177f3.
-internal val SEARCH_FLAGS = listOf(0x81061000111d2aL, 0x8103cc00060fb0L, 0x8103ca001b0fa6L, 0x8115340001781bL)
+// 460 moved them from 459's 0x81061000111d2a, 0x8103cc00060fb0, 0x8103ca001b0fa6 and 0x8115340001781b.
+internal val SEARCH_FLAGS = listOf(0x81060500111cd9L, 0x8103c600060f6cL, 0x8103c4001b0f62L, 0x8114ee00017803L)
 
 /** The Search tab's flag, which the search results page reads too (#152). */
 internal val RESULTS_FLAG = SEARCH_FLAGS[0]
@@ -106,7 +109,7 @@ internal const val SUMMARY_ROWS = "hcm_sources_"
 internal val META_AI_UNITS = listOf("VIBES_IN_FEED_UNIT", "HATCH_IMMERSIVE_IN_FEED_UNIT", "MEMU_IN_FEED_UNIT")
 
 @Suppress("unused")
-val hideMetaAiPatch = bytecodePatch(
+val hideMetaAiPatch = patch(
     name = "Hide Meta AI",
     description = "Removes Meta AI from Instagram's search bars, messages, home top bar, reels menus, share sheet, " +
         "stories and feed, and its restyle credits from stories and reels. Each part has its own switch. " +
@@ -168,7 +171,7 @@ val hideMetaAiPatch = bytecodePatch(
  * Every place the app loads one of [SEARCH_FLAGS] and reads it as a boolean (see [findFlagReads]).
  * Fails when a flag is never read, or is loaded for any other use.
  */
-internal fun BytecodePatchContext.findSearchFlagReads(): List<FlagRead> = findFlagReads(PATCH, SEARCH_FLAGS)
+internal fun findSearchFlagReads(): List<FlagRead> = findFlagReads(PATCH, SEARCH_FLAGS)
 
 /**
  * Where the switch answers [reads] (#152). [RESULTS_FLAG]'s read sits in a static wrapper that hands
@@ -190,7 +193,7 @@ internal fun BytecodePatchContext.findSearchFlagReads(): List<FlagRead> = findFl
  * sections were built without it, so a topic search showed only the Accounts row and the summary
  * card.
  */
-internal fun BytecodePatchContext.searchFlagSites(reads: List<FlagRead>): List<FlagRead> {
+internal fun searchFlagSites(reads: List<FlagRead>): List<FlagRead> {
     val (results, others) = reads.partition { it.flag == RESULTS_FLAG }
     val sites = results.flatMap { read -> if (handsBack(read)) wrapperCalls(read) else listOf(read) }
     val callers = sites.map { it.type }.distinct().map { classDefBy(it) }
@@ -216,7 +219,7 @@ internal fun BytecodePatchContext.searchFlagSites(reads: List<FlagRead>): List<F
  * The results request's settings are read through a call from the request's own class, which
  * holds the feed's name, rather than in a class holding it.
  */
-private fun BytecodePatchContext.resultsContent(sites: List<FlagRead>): Set<FlagRead> {
+private fun resultsContent(sites: List<FlagRead>): Set<FlagRead> {
     val content = classesLoadingString(RESULTS_CONTENT).mapTo(HashSet()) { it.type }
     val found = HashSet<FlagRead>()
     var grew = true
@@ -236,14 +239,14 @@ private fun BytecodePatchContext.resultsContent(sites: List<FlagRead>): Set<Flag
 }
 
 /** Passes each site's answer through MetaAi.searchFlag, right after its move-result. */
-internal fun BytecodePatchContext.answerSearchFlagReads(reads: List<FlagRead>) = answerFlagReads(reads, SEARCH_FLAG)
+internal fun answerSearchFlagReads(reads: List<FlagRead>) = answerFlagReads(reads, SEARCH_FLAG)
 
-private fun BytecodePatchContext.methodOf(read: FlagRead): Method = classDefBy(read.type).methods.single {
+private fun methodOf(read: FlagRead): Method = classDefBy(read.type).methods.single {
     it.name == read.name && it.returnType == read.returnType && it.parameterTypes.map(CharSequence::toString) == read.parameters
 }
 
 /** Whether [read] is a static method's, which returns the answer right after reading it. */
-private fun BytecodePatchContext.handsBack(read: FlagRead): Boolean {
+private fun handsBack(read: FlagRead): Boolean {
     val method = methodOf(read)
     val next = method.implementation!!.instructions.toList().getOrNull(read.moveResult + 1)
     return AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == "Z" &&
@@ -254,7 +257,7 @@ private fun BytecodePatchContext.handsBack(read: FlagRead): Boolean {
  * Each call of [read]'s method outside the extension whose answer is kept, as a read of
  * [read]'s flag at the call's move-result. Fails when nothing calls it.
  */
-private fun BytecodePatchContext.wrapperCalls(read: FlagRead): List<FlagRead> {
+private fun wrapperCalls(read: FlagRead): List<FlagRead> {
     val calls = mutableListOf<FlagRead>()
     classesCalling(read.type, read.name).forEach { classDef ->
         classDef.methods.forEach { method ->
@@ -331,7 +334,7 @@ internal class HookSite(
  * inflated where the finder looks, and only when the view it searches was last set by an
  * iget-object, as 385611440's bar is.
  */
-internal fun BytecodePatchContext.findFollowUpBarCheck(): HookSite? {
+internal fun findFollowUpBarCheck(): HookSite? {
     val (classDef, method) = followUpSetup()
     val where = "${classDef.type}->${method.name}"
     val code = method.implementation!!.instructions.toList()
@@ -460,10 +463,10 @@ private fun Instruction.writes(register: Int): Boolean {
 }
 
 /** Passes the stub check's answer through MetaAi.followUpBar, right after its move-result. */
-internal fun BytecodePatchContext.dropFollowUpBar(check: HookSite) = passThrough(check, FOLLOW_UP_BAR)
+internal fun dropFollowUpBar(check: HookSite) = passThrough(check, FOLLOW_UP_BAR)
 
 /** The search results page's bottom bar setup: the one method holding [FOLLOW_UP_SETUP]. */
-private fun BytecodePatchContext.followUpSetup(): Pair<ClassDef, Method> {
+private fun followUpSetup(): Pair<ClassDef, Method> {
     val setups = mutableListOf<Pair<ClassDef, Method>>()
     // 452 reads the pills helper through its owner's null-checking getter, which holds the second
     // string itself, so a method holds the pair when it calls that getter as well.
@@ -500,10 +503,11 @@ private fun BytecodePatchContext.followUpSetup(): Pair<ClassDef, Method> {
  *
  * The site is that findViewById's move-result: the only findViewById in the method whose answer
  * is tested for null right away and whose view and id go, unchanged, to such a helper within
- * [INFLATE_WITHIN] instructions of the test. Nothing may jump to the test, or the hook would be
- * skipped on that path.
+ * [INFLATE_WITHIN] instructions of the test. From 460 the helper's own steps can stand in its place:
+ * the same view and id asked for again, cast to a stub and inflated. Nothing may jump to the test, or
+ * the hook would be skipped on that path.
  */
-internal fun BytecodePatchContext.findFollowUpBarStub(): HookSite {
+internal fun findFollowUpBarStub(): HookSite {
     val (classDef, method) = followUpSetup()
     val where = "${classDef.type}->${method.name}"
     val code = method.implementation!!.instructions.toList()
@@ -521,9 +525,21 @@ internal fun BytecodePatchContext.findFollowUpBarStub(): HookSite {
         if (result?.opcode != Opcode.MOVE_RESULT_OBJECT || test?.opcode != Opcode.IF_EQZ) return null
         if ((test as OneRegisterInstruction).registerA != (result as OneRegisterInstruction).registerA) return null
         val inflate = (find + 3..minOf(code.lastIndex, find + 2 + INFLATE_WITHIN)).firstOrNull { inflates(it) }
-            ?: return null
-        if (code[inflate].arguments() != searched || (find + 3 until inflate).any { at -> searched.any { code[at].writes(it) } }) return null
-        return inflate
+        if (inflate != null) {
+            if (code[inflate].arguments() != searched || (find + 3 until inflate).any { at -> searched.any { code[at].writes(it) } }) return null
+            return inflate
+        }
+        // 460 puts the helper's own steps here (0U7F.A07 on 386614099): the stub looked up again, cast and inflated.
+        val again = (find + 3..minOf(code.lastIndex, find + 2 + INFLATE_WITHIN))
+            .firstOrNull { code[it].methodReference()?.toString() == REQUIRE_VIEW } ?: return null
+        if (code[again].arguments() != searched || (find + 3 until again).any { at -> searched.any { code[at].writes(it) } }) return null
+        val stub = (code.getOrNull(again + 1) as? OneRegisterInstruction)
+            ?.takeIf { code[again + 1].opcode == Opcode.MOVE_RESULT_OBJECT }?.registerA ?: return null
+        val cast = code.getOrNull(again + 2)
+        if (cast?.opcode != Opcode.CHECK_CAST || (cast as ReferenceInstruction).reference.toString() != VIEW_STUB ||
+            (cast as OneRegisterInstruction).registerA != stub
+        ) return null
+        return (again + 3).takeIf { code.getOrNull(it)?.methodReference()?.toString() == INFLATE && code[it].arguments() == listOf(stub) }
     }
     val finds = code.indices.filter { inflateAt(it) != null }
     // 453 also sets up two ViewSwitcher stubs in this method; the bar's inflated view is kept as a plain View.
@@ -549,7 +565,7 @@ internal fun BytecodePatchContext.findFollowUpBarStub(): HookSite {
  * goes into the same method first, later in it, so the site is where it was found; a site that
  * moved anyway fails the patch rather than hooking another instruction.
  */
-internal fun BytecodePatchContext.dropFollowUpBarStub(stub: HookSite) {
+internal fun dropFollowUpBarStub(stub: HookSite) {
     val code = mutableClassDefBy(stub.type).methods.single {
         it.name == stub.name && it.returnType == stub.returnType && it.parameterTypes.map(CharSequence::toString) == stub.parameters
     }.implementation!!.instructions.toList()
@@ -573,7 +589,7 @@ internal fun BytecodePatchContext.dropFollowUpBarStub(stub: HookSite) {
  * (000H.A0g on 386513489, 0005.A0p on 386513438), so there the name is what that call answers.
  * Null when the setup compares neither name nor switches on its hash.
  */
-internal fun BytecodePatchContext.findHomeButtonNames(): HookSite? {
+internal fun findHomeButtonNames(): HookSite? {
     val setups = mutableListOf<Pair<ClassDef, Method>>()
     classesHolding(*HOME_BAR_SETUP.toTypedArray()).forEach { classDef ->
         classDef.methods.forEach { method ->
@@ -633,10 +649,10 @@ internal fun BytecodePatchContext.findHomeButtonNames(): HookSite? {
 }
 
 /** Passes each of Home's button names through MetaAi.homeButton, right after its cast. */
-internal fun BytecodePatchContext.dropHomeButton(names: HookSite) = passThrough(names, HOME_BUTTON)
+internal fun dropHomeButton(names: HookSite) = passThrough(names, HOME_BUTTON)
 
 /** Puts [hook] on [site]'s register right after the instruction that sets it, and the answer back in it. */
-internal fun BytecodePatchContext.passThrough(site: HookSite, hook: String) {
+internal fun passThrough(site: HookSite, hook: String) {
     val method = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.returnType == site.returnType &&
             it.parameterTypes.map(CharSequence::toString) == site.parameters

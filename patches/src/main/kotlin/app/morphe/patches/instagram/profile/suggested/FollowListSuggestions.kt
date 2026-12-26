@@ -5,8 +5,8 @@
 package app.morphe.patches.instagram.profile.suggested
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.jumpTargets
 import app.morphe.patches.instagram.misc.extension.loadsString
@@ -29,6 +29,8 @@ private const val PATCH = "Hide suggested people on profiles"
 
 internal const val FOLLOW_LIST = "$PROFILE_SUGGESTIONS->followList(I)I"
 internal const val SUGGESTED_TAB = "$PROFILE_SUGGESTIONS->suggestedTab(I)I"
+internal const val SUBSCRIBED_COUNT = "$PROFILE_SUGGESTIONS->subscribedCount(I)I"
+internal const val SUBSCRIBED_TAB = "$PROFILE_SUGGESTIONS->subscribedTab(I)I"
 internal const val EXCLUDE_REQUEST_SUGGESTIONS = "$PROFILE_SUGGESTIONS->excludeRequestSuggestions(I)Z"
 internal const val REQUEST_SUGGESTIONS_EMPTY = "$PROFILE_SUGGESTIONS->requestSuggestionsEmpty(I)Z"
 internal const val SUGGESTED_SUBSCRIPTIONS = "$PROFILE_SUGGESTIONS->suggestedSubscriptions(Ljava/util/List;)Ljava/util/List;"
@@ -83,11 +85,27 @@ internal const val FOLLOW_REQUEST_ROW = "item_key_follow_request_%s"
  */
 internal const val FETCH_SUGGESTED = "FollowListFragment.ShouldFetchSuggestedUsers"
 
+/** An argument only the followers and following list reads beside [FETCH_SUGGESTED], and never the list below. */
+internal const val SHOW_ACTION_BAR = "FollowListFragment.ShowActionBar"
+
+/**
+ * The argument of the list Followed by opens, the people you follow who follow an account. 459 always
+ * puts suggestions under that list, and from 460 (0ZLO on 386614099) it reads [FETCH_SUGGESTED] first.
+ */
+internal const val FOLLOWED_BY_CONFIG = "SocialContextFollowListFragment.Config"
+
 /**
  * The argument the pager over someone else's follow lists (mutual, followers, following) reads to
  * know whether to add its Suggested tab (#302). Instagram keeps this key too.
  */
 internal const val HAS_SIMILAR_ACCOUNTS = "UnifiedFollowFragment.HAS_SIMILAR_ACCOUNTS"
+
+/**
+ * The arguments the same pager reads, on your own lists, for how many creators you're subscribed to
+ * and whether to add the Subscriptions tab (#1254). Instagram keeps both keys.
+ */
+internal const val SUBSCRIBED_COUNT_KEY = "UnifiedFollowFragment.EXTRA_SUBSCRIBED_COUNT"
+internal const val SHOW_SUBSCRIBED_TAB = "UnifiedFollowFragment.EXTRA_SHOW_SUBSCRIBED_TAB_IN_FOLLOWING"
 
 /** The reads of a boolean argument the follow lists make, either spelling of it, with a default or without. */
 private val GET_BOOLEAN = setOf(
@@ -97,43 +115,95 @@ private val GET_BOOLEAN = setOf(
     "Landroid/os/Bundle;->getBoolean(Ljava/lang/String;)Z",
 )
 
+/** The reads of an int argument, either spelling of it, with a default or without. */
+private val GET_INT = setOf(
+    "Landroid/os/BaseBundle;->getInt(Ljava/lang/String;I)I",
+    "Landroid/os/Bundle;->getInt(Ljava/lang/String;I)I",
+    "Landroid/os/BaseBundle;->getInt(Ljava/lang/String;)I",
+    "Landroid/os/Bundle;->getInt(Ljava/lang/String;)I",
+)
+
 /** A follow list's read of a boolean argument: its method, and the move-result holding the answer. */
 internal class FollowListSite(val type: String, val name: String, val parameters: List<String>, val result: Int, val register: Int)
 
 private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $detail")
 
 /**
- * Finds the one place that reads [FETCH_SUGGESTED] out of a fragment's arguments: the key loaded
+ * Finds the places that read [FETCH_SUGGESTED] out of a fragment's arguments: the key loaded
  * (or asked of Redex's string pool, which differs by build), the next call a `getBoolean` handed
  * that key, and its move-result right after. Putting the key into arguments is a `putBoolean`, so
- * the places opening the list don't count. Fails before anything changes when there isn't exactly
- * one such read, or something jumps past its answer, since that's an update this patch hasn't seen.
+ * the places opening the list don't count. That's the followers and following list, and from 460 the
+ * list Followed by opens as well, told apart by [FOLLOWED_BY_CONFIG]. Fails before anything changes when
+ * there isn't exactly one read for each, or something jumps past an answer, since that's an update this
+ * patch hasn't seen.
  */
-internal fun BytecodePatchContext.findFollowListSuggestions(): FollowListSite = findArgumentRead(FETCH_SUGGESTED)
+internal fun findFollowListSuggestions(): List<FollowListSite> {
+    val reads = argumentReads(FETCH_SUGGESTED)
+    val (followedBy, lists) = reads.partition { (_, method) ->
+        loadsString(method, FOLLOWED_BY_CONFIG) && !loadsString(method, SHOW_ACTION_BAR)
+    }
+    if (lists.size != 1 || followedBy.size > 1) refuse("expected one read of the follow list's $FETCH_SUGGESTED, found ${reads.size}")
+    return (lists + followedBy).map { it.first }
+}
 
 /**
  * Finds the pager's one read of [HAS_SIMILAR_ACCOUNTS] the way [findFollowListSuggestions] finds
  * its key. The places opening the pager put the key or ask whether it's there, and neither counts.
  */
-internal fun BytecodePatchContext.findSuggestedTab(): FollowListSite = findArgumentRead(HAS_SIMILAR_ACCOUNTS)
+internal fun findSuggestedTab(): FollowListSite = findArgumentRead(HAS_SIMILAR_ACCOUNTS)
 
-/** [findSuggestedTab], or null with a warning, so the patch's other parts still go in. */
-internal fun BytecodePatchContext.findSuggestedTabOrWarn(): FollowListSite? = try {
+/** [findSuggestedTab], or null with a note, so the patch's other parts still go in. */
+internal fun findSuggestedTabOrWarn(): FollowListSite? = try {
     findSuggestedTab()
 } catch (refusal: PatchException) {
-    patchLog.warning("${refusal.message}. $PATCH goes in without hiding the Suggested tab on other people's follow lists.")
+    patchLog.info("${refusal.message}. $PATCH goes in without hiding the Suggested tab on other people's follow lists.")
     null
 }
 
-private fun BytecodePatchContext.findArgumentRead(argument: String): FollowListSite {
-    val reads = mutableListOf<FollowListSite>()
+private fun findArgumentRead(argument: String, calls: Set<String> = GET_BOOLEAN): FollowListSite {
+    val reads = argumentReads(argument, calls)
+    return reads.singleOrNull()?.first ?: refuse("expected one read of the follow list's $argument, found ${reads.size}")
+}
+
+/** The pager's read of how many creators you're subscribed to, and its later read of whether to add their tab. */
+internal class SubscribedTabSites(val count: FollowListSite, val tab: FollowListSite)
+
+/**
+ * Finds the pager's one read of [SUBSCRIBED_COUNT_KEY] and its one read of [SHOW_SUBSCRIBED_TAB] the
+ * way [findSuggestedTab] finds its key: the count first, then the tab, in the same method. Both come
+ * before [suggestedTab]'s read when that's in the same method too, so the Suggested tab's hook going
+ * in first moves neither. Fails before anything changes otherwise.
+ */
+internal fun findSubscribedTab(suggestedTab: FollowListSite?): SubscribedTabSites {
+    val count = findArgumentRead(SUBSCRIBED_COUNT_KEY, GET_INT)
+    val tab = findArgumentRead(SHOW_SUBSCRIBED_TAB)
+    fun same(other: FollowListSite) = other.type == tab.type && other.name == tab.name && other.parameters == tab.parameters
+    if (!same(count) || count.result >= tab.result) {
+        refuse("${tab.type}->${tab.name} doesn't read $SUBSCRIBED_COUNT_KEY before $SHOW_SUBSCRIBED_TAB")
+    }
+    if (suggestedTab != null && same(suggestedTab) && suggestedTab.result < tab.result) {
+        refuse("${tab.type}->${tab.name} reads $SHOW_SUBSCRIBED_TAB after $HAS_SIMILAR_ACCOUNTS")
+    }
+    return SubscribedTabSites(count, tab)
+}
+
+/** [findSubscribedTab], or null with a note, so the patch's other parts still go in. */
+internal fun findSubscribedTabOrWarn(suggestedTab: FollowListSite?): SubscribedTabSites? = try {
+    findSubscribedTab(suggestedTab)
+} catch (refusal: PatchException) {
+    patchLog.info("${refusal.message}. $PATCH goes in without leaving an empty Subscriptions tab off your own follow lists.")
+    null
+}
+
+private fun argumentReads(argument: String, calls: Set<String> = GET_BOOLEAN): List<Pair<FollowListSite, Method>> {
+    val reads = mutableListOf<Pair<FollowListSite, Method>>()
     classesLoadingString(argument).forEach { classDef ->
         classDef.methods.forEach { method ->
             val code = method.implementation?.instructions?.toList() ?: return@forEach
             code.indices.filter { stringLoadedAt(code, it) == argument }.forEach { at ->
                 val key = keyRegister(code, at) ?: return@forEach
                 val call = (at + 1 until code.size).firstOrNull { code[it].methodReference() != null } ?: return@forEach
-                if (code[call].methodReference().toString() !in GET_BOOLEAN) return@forEach
+                if (code[call].methodReference().toString() !in calls) return@forEach
                 if ((code[call] as? FiveRegisterInstruction)?.registerD != key) return@forEach
                 val result = code.getOrNull(call + 1)
                 if (result?.opcode != Opcode.MOVE_RESULT) refuse("${classDef.type}->${method.name} reads $argument into nothing")
@@ -141,28 +211,39 @@ private fun BytecodePatchContext.findArgumentRead(argument: String): FollowListS
                 reads += FollowListSite(
                     classDef.type, method.name, method.parameterTypes.map(CharSequence::toString), call + 1,
                     (result as OneRegisterInstruction).registerA,
-                )
+                ) to method
             }
         }
     }
-    return reads.singleOrNull() ?: refuse("expected one read of the follow list's $argument, found ${reads.size}")
+    return reads
 }
 
 /**
- * Hands the follow list's answer to [FOLLOW_LIST] right after its move-result and puts the
+ * Hands each follow list's answer to [FOLLOW_LIST] right after its move-result and puts the
  * extension's answer back in the same register. A 0 means the list never asks for suggestions, so
  * no Suggested for you section is fetched or drawn under it.
  */
-internal fun BytecodePatchContext.hideFollowListSuggestions(site: FollowListSite) = answer(site, FOLLOW_LIST)
+internal fun hideFollowListSuggestions(sites: List<FollowListSite>) = sites.forEach { answer(it, FOLLOW_LIST) }
 
 /**
  * Hands the pager's answer to [SUGGESTED_TAB] the same way. A 0 means the pager never adds the
  * Suggested tab, and a list opened on that tab starts on its first tab, as Instagram does when the
  * tab it was asked for isn't there.
  */
-internal fun BytecodePatchContext.hideSuggestedTab(site: FollowListSite) = answer(site, SUGGESTED_TAB)
+internal fun hideSuggestedTab(site: FollowListSite) = answer(site, SUGGESTED_TAB)
 
-private fun BytecodePatchContext.answer(site: FollowListSite, hook: String) {
+/**
+ * Hands the pager's count of creators you're subscribed to [SUBSCRIBED_COUNT] and its answer on the
+ * Subscriptions tab to [SUBSCRIBED_TAB], each right after its move-result, the later one first so the
+ * earlier stays where it was found. A 0 for the tab means the pager never adds it (#1254), and a list
+ * opened on it starts on its first tab.
+ */
+internal fun hideEmptySubscribedTab(sites: SubscribedTabSites) {
+    answer(sites.tab, SUBSCRIBED_TAB)
+    answer(sites.count, SUBSCRIBED_COUNT)
+}
+
+private fun answer(site: FollowListSite, hook: String) {
     val method = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -202,7 +283,7 @@ internal class RequestSuggestionsSite(val type: String, val name: String, val pa
  * exactly one such method, the copy isn't a plain move of a parameter, or something jumps to the
  * method's first instruction, where the hook goes.
  */
-internal fun BytecodePatchContext.findRequestSuggestions(): RequestSuggestionsSite {
+internal fun findRequestSuggestions(): RequestSuggestionsSite {
     val builders = classesLoadingString(EXCLUDE_SUGGESTED_USERS).flatMap { classDef ->
         classDef.methods.filter { method ->
             val code = method.implementation?.instructions?.toList() ?: return@filter false
@@ -240,11 +321,11 @@ internal fun BytecodePatchContext.findRequestSuggestions(): RequestSuggestionsSi
     return RequestSuggestionsSite(method.definingClass, method.name, types, parameter)
 }
 
-/** [findRequestSuggestions], or null with a warning, so the patch's other parts still go in. */
-internal fun BytecodePatchContext.findRequestSuggestionsOrWarn(): RequestSuggestionsSite? = try {
+/** [findRequestSuggestions], or null with a note, so the patch's other parts still go in. */
+internal fun findRequestSuggestionsOrWarn(): RequestSuggestionsSite? = try {
     findRequestSuggestions()
 } catch (refusal: PatchException) {
-    patchLog.warning("${refusal.message}. $PATCH goes in without hiding the suggested people on the Follow requests screen.")
+    patchLog.info("${refusal.message}. $PATCH goes in without hiding the suggested people on the Follow requests screen.")
     null
 }
 
@@ -253,7 +334,7 @@ internal fun BytecodePatchContext.findRequestSuggestionsOrWarn(): RequestSuggest
  * it, and puts the answer back in the same register: true asks the server to leave out the suggested
  * people, so the screen gets only the real requests and draws no Suggested for you section.
  */
-internal fun BytecodePatchContext.hideRequestSuggestions(site: RequestSuggestionsSite) {
+internal fun hideRequestSuggestions(site: RequestSuggestionsSite) {
     val method = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -274,7 +355,7 @@ internal fun BytecodePatchContext.hideRequestSuggestions(site: RequestSuggestion
  * button. Its move-result is the site. Fails before anything changes when there isn't exactly one such
  * method or one such check, or something jumps onto the if-nez, where the hook goes.
  */
-internal fun BytecodePatchContext.findRequestSection(): FollowListSite {
+internal fun findRequestSection(): FollowListSite {
     // 456.1's arm64-v8a and x86_64 builds key a request's row in its row model's constructor, which the list makes.
     val requestRows = classesLoadingString(FOLLOW_REQUEST_ROW).filter { classDef ->
         classDef.methods.any { it.name == "<init>" && loadsString(it, FOLLOW_REQUEST_ROW) }
@@ -308,11 +389,11 @@ internal fun BytecodePatchContext.findRequestSection(): FollowListSite {
     )
 }
 
-/** [findRequestSection], or null with a warning, so the patch's other parts still go in. */
-internal fun BytecodePatchContext.findRequestSectionOrWarn(): FollowListSite? = try {
+/** [findRequestSection], or null with a note, so the patch's other parts still go in. */
+internal fun findRequestSectionOrWarn(): FollowListSite? = try {
     findRequestSection()
 } catch (refusal: PatchException) {
-    patchLog.warning("${refusal.message}. $PATCH goes in without hiding the Suggested for you section the Follow requests screen draws.")
+    patchLog.info("${refusal.message}. $PATCH goes in without hiding the Suggested for you section the Follow requests screen draws.")
     null
 }
 
@@ -321,7 +402,7 @@ internal fun BytecodePatchContext.findRequestSectionOrWarn(): FollowListSite? = 
  * puts the answer back in the same register: true skips the Suggested for you header, its Follow rows
  * and the See all button, whatever the reply carried.
  */
-internal fun BytecodePatchContext.hideRequestSection(site: FollowListSite) {
+internal fun hideRequestSection(site: FollowListSite) {
     val method = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -354,13 +435,14 @@ internal class FriendingRequestsSite(
  * notification opens (#814). It's the one method loading both [EMPTY_REQUESTS_HEADER] and
  * [FOLLOW_REQUESTS_PAGE]; the empty header's row model loads the key too, but not the page. Of its calls, one
  * hands a unit's name to the static lookup that names the units the list knows (the method loading
- * [FOLLOW_REQUESTS_PAGE] that answers an Integer for a String), and an if-eqz right after skips the unit
+ * [FOLLOW_REQUESTS_PAGE] that answers an Integer for a String, or from 460 one of its own enum's
+ * values, `LX/0RU9;->A00(String)LX/0RU9;` on 386614099), and an if-eqz right after skips the unit
  * when the lookup answers null. The page's mode is the String field the list compares with
  * [FOLLOW_REQUESTS_PAGE], read last before that lookup. Fails before anything changes when there isn't
  * exactly one list, lookup or comparison, the mode isn't read before the lookup, or something jumps in
  * where a hook goes.
  */
-internal fun BytecodePatchContext.findFriendingRequests(): FriendingRequestsSite {
+internal fun findFriendingRequests(): FriendingRequestsSite {
     val lists = classesLoadingString(EMPTY_REQUESTS_HEADER).flatMap { classDef ->
         classDef.methods.filter { loadsString(it, EMPTY_REQUESTS_HEADER) && loadsString(it, FOLLOW_REQUESTS_PAGE) }
     }
@@ -371,11 +453,12 @@ internal fun BytecodePatchContext.findFriendingRequests(): FriendingRequestsSite
     val jumps = method.jumpTargets()
     val namers = classesLoadingString(FOLLOW_REQUESTS_PAGE).flatMap { classDef ->
         classDef.methods.filter { candidate ->
-            AccessFlags.STATIC.isSet(candidate.accessFlags) && candidate.returnType == "Ljava/lang/Integer;" &&
+            val ownValue = candidate.returnType == classDef.type && classDef.superclass == "Ljava/lang/Enum;"
+            AccessFlags.STATIC.isSet(candidate.accessFlags) && (candidate.returnType == "Ljava/lang/Integer;" || ownValue) &&
                 candidate.parameterTypes.map(CharSequence::toString) == listOf("Ljava/lang/String;") &&
                 loadsString(candidate, FOLLOW_REQUESTS_PAGE)
         }
-    }.map { "${it.definingClass}->${it.name}(Ljava/lang/String;)Ljava/lang/Integer;" }.toSet()
+    }.map { "${it.definingClass}->${it.name}(Ljava/lang/String;)${it.returnType}" }.toSet()
     val lookups = code.indices.filter { at ->
         val result = code.getOrNull(at + 1)
         val skip = code.getOrNull(at + 2)
@@ -408,11 +491,11 @@ internal fun BytecodePatchContext.findFriendingRequests(): FriendingRequestsSite
     )
 }
 
-/** [findFriendingRequests], or null with a warning, so the patch's other parts still go in. */
-internal fun BytecodePatchContext.findFriendingRequestsOrWarn(): FriendingRequestsSite? = try {
+/** [findFriendingRequests], or null with a note, so the patch's other parts still go in. */
+internal fun findFriendingRequestsOrWarn(): FriendingRequestsSite? = try {
     findFriendingRequests()
 } catch (refusal: PatchException) {
-    patchLog.warning("${refusal.message}. $PATCH goes in without hiding Suggested for you on the Follow requests page notifications open.")
+    patchLog.info("${refusal.message}. $PATCH goes in without hiding Suggested for you on the Follow requests page notifications open.")
     null
 }
 
@@ -423,7 +506,7 @@ internal fun BytecodePatchContext.findFriendingRequestsOrWarn(): FriendingReques
  * requests, so the list skips each suggestion unit whole: its Suggested for you header, its rows and
  * its See all. The lookup is later, so it goes in first and the mode read's index holds.
  */
-internal fun BytecodePatchContext.hideFriendingRequests(site: FriendingRequestsSite) {
+internal fun hideFriendingRequests(site: FriendingRequestsSite) {
     val method = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -472,7 +555,7 @@ internal class SubscriptionSite(
  * anything changes when there isn't exactly one load of the path, either read is missing or kept in
  * nothing, or something jumps in right after a read.
  */
-internal fun BytecodePatchContext.findSuggestedSubscriptions(endpoint: String, pages: Boolean): SubscriptionSite {
+internal fun findSuggestedSubscriptions(endpoint: String, pages: Boolean): SubscriptionSite {
     val loads = classesLoadingString(endpoint).flatMap { classDef ->
         classDef.methods.flatMap { method ->
             val code = method.implementation?.instructions?.toList() ?: return@flatMap emptyList()
@@ -513,13 +596,13 @@ private fun Instruction.asksReceiverFor(returns: String): Boolean {
     return call.parameterTypes.isEmpty() && call.returnType == returns
 }
 
-/** Both of the Subscriptions tab's suggestion requests, each found or warned about, so the patch's other parts still go in. */
-internal fun BytecodePatchContext.findSuggestedSubscriptionsOrWarn(): List<SubscriptionSite> =
+/** Both of the Subscriptions tab's suggestion requests, each found or noted, so the patch's other parts still go in. */
+internal fun findSuggestedSubscriptionsOrWarn(): List<SubscriptionSite> =
     listOf(FOLLOWED_CREATORS_TO_SUBSCRIBE to true, UNCONNECTED_CREATORS_TO_SUBSCRIBE to false).mapNotNull { (endpoint, pages) ->
         try {
             findSuggestedSubscriptions(endpoint, pages)
         } catch (refusal: PatchException) {
-            patchLog.warning("${refusal.message}. $PATCH goes in without hiding the Suggested subscriptions $endpoint brings.")
+            patchLog.info("${refusal.message}. $PATCH goes in without hiding the Suggested subscriptions $endpoint brings.")
             null
         }
     }
@@ -530,7 +613,7 @@ internal fun BytecodePatchContext.findSuggestedSubscriptionsOrWarn(): List<Subsc
  * each answer back in the same register. An empty list and no next page leave the tab with nothing
  * to draw under Suggested subscriptions. The later read goes in first, so the earlier index holds.
  */
-internal fun BytecodePatchContext.hideSuggestedSubscriptions(site: SubscriptionSite) {
+internal fun hideSuggestedSubscriptions(site: SubscriptionSite) {
     val method = mutableClassDefBy(site.type).methods.single {
         it.name == site.name && it.parameterTypes.map(CharSequence::toString) == site.parameters
     }
@@ -561,7 +644,7 @@ internal fun BytecodePatchContext.hideSuggestedSubscriptions(site: SubscriptionS
  * with no button. Fails before anything changes when the pager isn't found, there isn't exactly one
  * such method or check, or something jumps in after the check.
  */
-internal fun BytecodePatchContext.findFriendingButton(): FollowListSite {
+internal fun findFriendingButton(): FollowListSite {
     val pager = findSuggestedTab().type
     val bars = classesLoadingString(FRIENDING_LOGGER).filter { it.type == pager }.flatMap { classDef ->
         classDef.methods.filter { method ->
@@ -592,11 +675,11 @@ internal fun BytecodePatchContext.findFriendingButton(): FollowListSite {
     )
 }
 
-/** [findFriendingButton], or null with a warning, so the patch's other parts still go in. */
-internal fun BytecodePatchContext.findFriendingButtonOrWarn(): FollowListSite? = try {
+/** [findFriendingButton], or null with a note, so the patch's other parts still go in. */
+internal fun findFriendingButtonOrWarn(): FollowListSite? = try {
     findFriendingButton()
 } catch (refusal: PatchException) {
-    patchLog.warning("${refusal.message}. $PATCH goes in without hiding the Discover people button on your follow lists.")
+    patchLog.info("${refusal.message}. $PATCH goes in without hiding the Discover people button on your follow lists.")
     null
 }
 
@@ -606,4 +689,4 @@ internal fun BytecodePatchContext.findFriendingButtonOrWarn(): FollowListSite? =
  * the Discover people button is never added. Only that button and the note that it was seen come
  * after the check.
  */
-internal fun BytecodePatchContext.hideFriendingButton(site: FollowListSite) = answer(site, FRIENDING_BUTTON)
+internal fun hideFriendingButton(site: FollowListSite) = answer(site, FRIENDING_BUTTON)

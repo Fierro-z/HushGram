@@ -5,15 +5,25 @@
 package app.morphe.patches.instagram.misc.glass
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.media.surface.videoSurfacePatch
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
+import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
+import app.morphe.patches.instagram.misc.extension.loadsString
+import app.morphe.patches.instagram.misc.extension.patchLog
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
 import app.morphe.patches.instagram.misc.settings.settingsPatch
+import app.morphe.patches.instagram.misc.theme.sideTabBarPatch
+import app.morphe.patches.instagram.reels.profiletabbar.findTabHosts
+import app.morphe.patches.instagram.reels.profiletabbar.findTabRootCheck
+import app.morphe.patches.instagram.reels.profiletabbar.keepProfileAsTabRoot
+import app.morphe.patches.instagram.reels.profiletabbar.requirePublic
+import app.morphe.patches.instagram.reels.profiletabbar.writeFragmentList
 import app.morphe.patches.instagram.reels.fullscreen.CAMERA_STATUS_BAR_HEIGHT_HOOK
 import app.morphe.patches.instagram.reels.fullscreen.FULL_SCREEN_BARS_PATCH
 import app.morphe.patches.instagram.reels.fullscreen.barHeightStores
@@ -22,17 +32,29 @@ import app.morphe.patches.instagram.reels.fullscreen.findBarHeights
 import app.morphe.patches.shared.compat.AppCompatibilities
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 
 internal const val GLASS_TAB_BAR = "$EXTENSION_PACKAGE/misc/GlassTabBar;"
 internal const val CAMERA_NAV_BAR_HEIGHT_HOOK = "$GLASS_TAB_BAR->cameraNavBarHeight(I)I"
+internal const val SOLID_BAR_HOOK = "$GLASS_TAB_BAR->solidBarForReels(I)Z"
+internal const val HOME_REEL_PILL_HOOK = "$EXTENSION_PACKAGE/reels/HomeReelPill;->keepTabRoot(ILjava/lang/Object;)I"
+internal const val HOME_REEL_PILL_TARGETS = "$EXTENSION_PACKAGE/reels/HomeReelPillTargets;"
+
+/** What Instagram's helper that turns the window dark for Reels traces its work as (09QO on 386614099). */
+internal const val DARK_WINDOW_THEME = "DarkWindowThemeHelper.setDarkTheme"
+
+/** What Instagram's switch between its tab bar's styles traces its work as (00vM.A0U on 386614099). */
+internal const val APPLY_TAB_BAR_STYLE = "MainTabUtil.applyTabBarStyle"
 
 /** The camera's 9:16 layout, by the name Instagram keeps for it as a Parcelable. */
 internal const val CAMERA_LAYOUT =
@@ -48,10 +70,14 @@ internal const val CAMERA_LAYOUT =
  * ([barHeightsPatch]): the navigation bar's height Instagram pads its screens by asks the extension
  * first, which answers 0 while a floating pill shows, so the screens run down behind the gesture
  * handle and the pill keeps itself above it (#144). The camera's layout asks again for the height it
- * read ([giveTheCameraTheNavBar], #646). In the default selection with its switch off.
+ * read ([giveTheCameraTheNavBar], #646), and Reels asks before it makes Instagram's own bar solid
+ * ([askBeforeTheSolidBar], #1187). The tab hosts let the extension keep the pill on a reel opened from a
+ * Home post ([keepThePillOnHomeReelsOrWarn], #1063). Instagram's own toasts go through the extension for
+ * `Instagram's messages too` under Toasts above the tab bar ([routeInstagramToasts], #1084). In the
+ * default selection with its switch off.
  */
 @Suppress("unused")
-val glassTabBarPatch = bytecodePatch(
+val glassTabBarPatch = patch(
     name = "Glass tab bar",
     description = "Draws the tab bar as a floating, rounded pill of frosted glass that blurs what's behind it " +
         "(Android 12 and newer), with a highlight on the tab you're on. Content can optionally run down behind it. " +
@@ -62,13 +88,20 @@ val glassTabBarPatch = bytecodePatch(
         "Starts off. Turn it on in HushGram settings > Tab bar, then restart Instagram.",
 ) {
     category("Interface")
-    dependsOn(settingsPatch, instagramExtensionPatch, barHeightsPatch, videoSurfacePatch)
+    dependsOn(settingsPatch, instagramExtensionPatch, barHeightsPatch, videoSurfacePatch, sideTabBarPatch)
     compatibleWith(*AppCompatibilities.instagram())
 
     execute {
         requireStatusMethod("glassTabBar")
         giveTheCameraTheNavBar(findBarHeights().barHeightStores()[1].field)
+        askBeforeTheSolidBar()
+        keepThePillOnHomeReelsOrWarn()
         enableStatus("glassTabBar")
+    }
+
+    // Once every patch has made its changes: Instagram's own toasts (#1084).
+    finalize {
+        routeInstagramToasts()
     }
 }
 
@@ -79,7 +112,7 @@ val glassTabBarPatch = bytecodePatch(
  * under the navigation bar (#646). That constructor asks [CAMERA_NAV_BAR_HEIGHT_HOOK] about the height
  * right before it hands it to the layout's own constructor, which nothing jumps to.
  */
-internal fun BytecodePatchContext.giveTheCameraTheNavBar(nav: FieldReference) =
+internal fun giveTheCameraTheNavBar(nav: FieldReference) =
     askTheCamera(nav, CAMERA_NAV_BAR_HEIGHT_HOOK, "navigation bar", "Glass tab bar")
 
 /**
@@ -89,7 +122,7 @@ internal fun BytecodePatchContext.giveTheCameraTheNavBar(nav: FieldReference) =
  * status bar's height too high (#1087). The constructor asks [CAMERA_STATUS_BAR_HEIGHT_HOOK] about
  * that height the same way. Part of [barHeightsPatch], which answers the 0.
  */
-internal fun BytecodePatchContext.giveTheCameraTheStatusBar(status: FieldReference) =
+internal fun giveTheCameraTheStatusBar(status: FieldReference) =
     askTheCamera(status, CAMERA_STATUS_BAR_HEIGHT_HOOK, "status bar", FULL_SCREEN_BARS_PATCH)
 
 /**
@@ -97,7 +130,7 @@ internal fun BytecodePatchContext.giveTheCameraTheStatusBar(status: FieldReferen
  * from where Instagram keeps it ([kept]), right before it hands it to the layout's own constructor.
  * Refuses in [patch]'s name.
  */
-private fun BytecodePatchContext.askTheCamera(kept: FieldReference, hook: String, bar: String, patch: String) {
+private fun askTheCamera(kept: FieldReference, hook: String, bar: String, patch: String) {
     fun refuse(why: String): Nothing = throw PatchException("$patch: $why")
     classDefByOrNull(CAMERA_LAYOUT) ?: refuse("$CAMERA_LAYOUT isn't in the app")
     val holder = classDefByOrNull(kept.definingClass) ?: refuse("${kept.definingClass} isn't in the app")
@@ -137,6 +170,109 @@ private fun BytecodePatchContext.askTheCamera(kept: FieldReference, hook: String
         """,
     )
 }
+
+/**
+ * From 459 an account given Instagram's own floating tab bar gets a solid one on Reels, over a strip as
+ * tall as the bar that the reel stops above (#1187). The helper turning the window dark does it: with the
+ * bar shown and its last argument on, which only Reels passes, it hands the FIXED style to the switch
+ * between the bar's styles, which makes the floating bar solid and gives the screens that margin. Right
+ * before the helper checks that argument the extension answers it ([SOLID_BAR_HOOK]), and says no while
+ * `Run Reels behind the tab bar` is on with Instagram's own bar.
+ *
+ * The switch is the one method loading [APPLY_TAB_BAR_STYLE], its last parameter the style, an enum whose
+ * names the setup keeps. The place is the one in the class loading [DARK_WINDOW_THEME] where an if-eqz on
+ * a method's last parameter, a boolean, guards nothing but reading FIXED and handing it to that switch.
+ */
+internal fun askBeforeTheSolidBar() {
+    fun refuse(why: String): Nothing = throw PatchException("Glass tab bar: $why")
+    val switches = classesLoadingString(APPLY_TAB_BAR_STYLE).flatMap { owner -> owner.methods.filter { loadsString(it, APPLY_TAB_BAR_STYLE) } }
+    val switch = switches.singleOrNull() ?: refuse("expected one method loading \"$APPLY_TAB_BAR_STYLE\", found ${switches.size}")
+    if (!AccessFlags.STATIC.isSet(switch.accessFlags) || switch.returnType != "V") refuse("${switch.definingClass}->${switch.name} isn't a static switch of the bar's style")
+    val style = switch.parameterTypes.last().toString()
+    val names = classDefByOrNull(style)?.enumFieldNames().orEmpty()
+    val fixed = names["FIXED"] ?: refuse("$style names no FIXED style: ${names.keys}")
+    if ("FLOATING" !in names) refuse("$style names no FLOATING style: ${names.keys}")
+
+    val helpers = classesLoadingString(DARK_WINDOW_THEME)
+    val helper = helpers.singleOrNull() ?: refuse("expected one class loading \"$DARK_WINDOW_THEME\", found ${helpers.size}")
+    val places = mutableClassDefBy(helper.type).methods.flatMap { method ->
+        val body = method.implementation
+        if (body == null || method.parameterTypes.lastOrNull()?.toString() != "Z") return@flatMap emptyList()
+        val asked = body.registerCount - 1
+        val code = body.instructions.toList()
+        code.indices.filter { at ->
+            val given = code.getOrNull(at + 1)
+            val call = code.getOrNull(at + 2)
+            code[at].opcode == Opcode.IF_EQZ && (code[at] as OneRegisterInstruction).registerA == asked &&
+                given?.opcode == Opcode.SGET_OBJECT && ((given as ReferenceInstruction).reference as FieldReference).let { it.definingClass == style && it.name == fixed } &&
+                call?.opcode == Opcode.INVOKE_STATIC && call.calls()?.let { it.definingClass == switch.definingClass && it.name == switch.name } == true &&
+                call.arguments().last() == (given as OneRegisterInstruction).registerA &&
+                (code[at] as OffsetInstruction).codeOffset == code[at].codeUnits + given.codeUnits + call.codeUnits
+        }.map { Triple(method, it, asked) }
+    }
+    val (method, at, asked) = places.singleOrNull() ?: refuse("expected one place making the bar solid for Reels, found ${places.size}")
+    val code = method.implementation!!.instructions.toList()
+    if (asked > 15) refuse("the argument asking for a solid bar sits in v$asked, past what an invoke names")
+    if (at in code.branchTargets()) refuse("something jumps to the check for a solid bar")
+    if (code.indices.any { it != at && asked in code[it].uses() } || code.any { it.writes(asked) }) {
+        refuse("the argument asking for a solid bar is used for something else too")
+    }
+    method.addInstructions(
+        at,
+        """
+            invoke-static { v$asked }, $SOLID_BAR_HOOK
+            move-result v$asked
+        """,
+    )
+}
+
+/**
+ * A reel or video opened from a Home post plays in the Reels viewer put on Home's tab, and on accounts whose
+ * tab hosts hide the bar for anything put on a tab, the pill went with it (#1063, #1210). Each host's method
+ * deciding on the bar lets [HOME_REEL_PILL_HOOK] answer its root check, as Keep the tab bar on reel links does,
+ * and the stub lists a host's screens the way the check does. A build where the hosts aren't as expected
+ * keeps the rest of the glass and logs why. Answers whether it's in.
+ */
+internal fun keepThePillOnHomeReelsOrWarn(): Boolean = try {
+    val check = findTabRootCheck()
+    val hosts = findTabHosts(check.method)
+    val manager = hosts.map { it.manager }.distinctBy { it.toString() }.singleOrNull()
+        ?: throw PatchException("Glass tab bar: the tab hosts get their fragment manager differently")
+    requirePublic(listOf(manager, check.fragments))
+    check.store?.let { requirePublic(it) }
+    hosts.forEach { keepProfileAsTabRoot(it, HOME_REEL_PILL_HOOK) }
+    writeFragmentList(manager, check, HOME_REEL_PILL_TARGETS)
+    true
+} catch (refused: PatchException) {
+    patchLog.warning("${refused.message}. Glass tab bar goes in, and a reel opened from a Home post may hide the pill.")
+    false
+}
+
+/** The field each of this enum's names is kept in, read from the setup that builds them: a name, an ordinal, and the store. */
+internal fun ClassDef.enumFieldNames(): Map<String, String> {
+    val code = methods.singleOrNull { it.name == "<clinit>" }?.implementation?.instructions?.toList() ?: return emptyMap()
+    val held = HashMap<Int, String>()
+    val built = HashMap<Int, String>()
+    val names = HashMap<String, String>()
+    for (step in code) {
+        val made = step.calls()
+        when {
+            step.opcode == Opcode.CONST_STRING -> held[(step as OneRegisterInstruction).registerA] = (step as ReferenceInstruction).reference.toString()
+            made != null && made.name == "<init>" && made.definingClass == type -> {
+                val given = step.arguments()
+                given.getOrNull(1)?.let { held[it] }?.let { built[given[0]] = it }
+            }
+            step.opcode == Opcode.SPUT_OBJECT && ((step as ReferenceInstruction).reference as FieldReference).type == type ->
+                built[(step as OneRegisterInstruction).registerA]?.let { names[it] = ((step as ReferenceInstruction).reference as FieldReference).name }
+        }
+    }
+    return names
+}
+
+/** Every register this names, whether it reads or writes it. */
+private fun Instruction.uses(): List<Int> = arguments() + listOfNotNull(
+    (this as? OneRegisterInstruction)?.registerA, (this as? TwoRegisterInstruction)?.registerB, (this as? ThreeRegisterInstruction)?.registerC,
+)
 
 private fun Instruction.calls() = (this as? ReferenceInstruction)?.reference as? MethodReference
 

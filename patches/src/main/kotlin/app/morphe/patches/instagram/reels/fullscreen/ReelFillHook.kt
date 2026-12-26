@@ -4,12 +4,13 @@
  */
 package app.morphe.patches.instagram.reels.fullscreen
 
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patches.instagram.misc.extension.heldGetter
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.literal
 import app.morphe.patcher.util.smali.ExternalLabel
@@ -71,8 +72,8 @@ private const val CLIPS = "CLIPS"
  * The server flag Instagram's reel item layout, which keeps a reel 9:16 on a wider screen, reads first
  * (0A78.A0p on 456's 386214574). Nothing else loads it.
  */
-// 459 moved it from 458's 0x8111aa001a6491.
-internal const val REEL_INSETS_FLAG = 0x81117a001a6438L
+// 460 moved it from 459's 0x81117a001a6438.
+internal const val REEL_INSETS_FLAG = 0x81113f001a63dcL
 
 /** 9:16 as a float's bits, the shape that layout compares the screen's and the item's with. */
 private const val NINE_SIXTEENTHS = 0x3f100000
@@ -81,8 +82,8 @@ private const val NINE_SIXTEENTHS = 0x3f100000
 internal const val STORY_ASPECT_RATIO = "ReelViewerMediaAspectRatioUtil.maybeAdjustLayoutBasedOnAspectRatio"
 
 /** The server flag Instagram's reel crop decision reads, which nothing else loads. */
-// 459 moved it from 458's 0x84134f000d04be.
-internal const val REEL_CROP_FLAG = 0x841319000d04c3L
+// 460 moved it from 459's 0x841319000d04c3.
+internal const val REEL_CROP_FLAG = 0x8412d9000d04c5L
 
 /** Where the viewer was opened from, which the decision takes as a parameter. */
 internal const val REEL_VIEWER_SOURCE = "Lcom/instagram/clips/intf/ClipsViewerSource;"
@@ -121,7 +122,7 @@ internal fun findCropPercentage(code: List<Instruction>): Int? = code.indices.fi
  * only covers reposts, and the percentage, and returns true (fill) when it says so. Otherwise
  * Instagram's own checks run as before.
  */
-internal fun BytecodePatchContext.fillReelScreen() {
+internal fun fillReelScreen() {
     val decision = uniqueMethod(FULL_SCREEN_BARS_PATCH, "reel crop decision", ReelCropDecisionFingerprint)
     val code = decision.implementation?.instructions?.toList().orEmpty()
     val multiply = findCropPercentage(code)
@@ -137,7 +138,7 @@ internal fun BytecodePatchContext.fillReelScreen() {
     val at = multiply + 1
     decision.requireParameterIntact(FULL_SCREEN_BARS_PATCH, source, listOf(at))
     val answer = decision.freeLocalsAt(FULL_SCREEN_BARS_PATCH, at, 1, except = listOf(percent)).first()
-    decision.addInstructionsWithLabels(
+    decision.addInstructions(
         at,
         """
             move-object/from16 v$answer, v${decision.parameterRegisterNumber(source)}
@@ -156,13 +157,13 @@ internal fun BytecodePatchContext.fillReelScreen() {
  * and the decision answers false (fit with bars), ahead of Instagram's crop and of [fillReelScreen].
  * The first local is free there, and nothing jumps back to it.
  */
-internal fun BytecodePatchContext.fitReelScreen() {
+internal fun fitReelScreen() {
     val decision = uniqueMethod(FULL_SCREEN_BARS_PATCH, "reel crop decision", ReelCropDecisionFingerprint)
     decision.requireLocals(FULL_SCREEN_BARS_PATCH, 1)
     if (0 in decision.jumpTargets()) {
         throw PatchException("$FULL_SCREEN_BARS_PATCH: something jumps back to the reel crop decision's first instruction")
     }
-    decision.addInstructionsWithLabels(
+    decision.addInstructions(
         0,
         """
             invoke-static { }, $FIT_HOOK
@@ -186,7 +187,7 @@ internal const val REEL_FILL = "$EXTENSION_PACKAGE/reels/ReelFill;"
 internal const val FIT_VIDEO_HOOK = "$REEL_FILL->fitVideo()Z"
 internal const val FIT_BOX_HOOK = "$REEL_FILL->fitBox([Landroid/view/View;Ljava/lang/Integer;Ljava/lang/Integer;I)V"
 
-private val BytecodePatchContext.POST: String get() = modelMedia
+private val POST: String get() = modelMedia
 private const val VIEW_ARRAY = "[Landroid/view/View;"
 private const val LAYOUT_WIDTH = "Landroid/view/ViewGroup\$LayoutParams;->width:I"
 private const val FRAME_GRAVITY = "Landroid/widget/FrameLayout\$LayoutParams;->gravity:I"
@@ -194,7 +195,7 @@ private const val FRAME_GRAVITY = "Landroid/widget/FrameLayout\$LayoutParams;->g
 /**
  * Where the reel video binder sets its views' gravity: [gravity], the instruction right after it
  * keeps the [views] array (the cover and the video) it sets it on, the register holding the viewer's
- * [width] that it gave the video view, and the binder's [post] field.
+ * [width] that it gave the video view, and the binder's [post] field, a post or an Object holding one.
  */
 internal data class ReelVideoBox(val gravity: Int, val views: Int, val width: Int, val post: FieldReference)
 
@@ -205,7 +206,7 @@ internal data class ReelVideoBox(val gravity: Int, val views: Int, val width: In
  * filled-new-array of [VIEW_ARRAY] after that store makes, ahead of a `FrameLayout.LayoutParams`
  * gravity store.
  */
-internal fun BytecodePatchContext.findReelVideoBox(bind: Method): ReelVideoBox {
+internal fun findReelVideoBox(bind: Method): ReelVideoBox {
     val code = bind.implementation?.instructions?.toList().orEmpty()
     fun refers(at: Int, to: String) = (code[at] as? ReferenceInstruction)?.reference?.toString() == to
     val stores = code.indices.filter { code[it].opcode == Opcode.IPUT && refers(it, LAYOUT_WIDTH) }
@@ -236,9 +237,15 @@ internal fun BytecodePatchContext.findReelVideoBox(bind: Method): ReelVideoBox {
     if (writes.size != 1 || writes.single() >= copy) {
         throw PatchException("$FULL_SCREEN_BARS_PATCH: the reel video binder writes its width's v$width at ${writes.joinToString()}, not once before it")
     }
-    val posts = code.mapNotNull { instruction ->
-        if (instruction.opcode != Opcode.IGET_OBJECT) return@mapNotNull null
-        ((instruction as ReferenceInstruction).reference as FieldReference).takeIf { it.definingClass == bind.definingClass && it.type == POST }
+    // 460 merges the binder's class with others (0QIO on 386614099), so its post is an Object the binder casts right away.
+    val posts = code.indices.mapNotNull { at ->
+        if (code[at].opcode != Opcode.IGET_OBJECT) return@mapNotNull null
+        val field = ((code[at] as ReferenceInstruction).reference as FieldReference).takeIf { it.definingClass == bind.definingClass }
+        val cast = code.getOrNull(at + 1)?.takeIf { it.opcode == Opcode.CHECK_CAST && refers(at + 1, POST) }
+        field?.takeIf {
+            it.type == POST || (it.type == "Ljava/lang/Object;" && cast != null &&
+                (cast as OneRegisterInstruction).registerA == (code[at] as TwoRegisterInstruction).registerA)
+        }
     }.distinctBy { it.toString() }
     val post = posts.singleOrNull()
         ?: throw PatchException("$FULL_SCREEN_BARS_PATCH: the reel video binder reads ${posts.size} posts of its own, not one")
@@ -252,7 +259,7 @@ internal fun BytecodePatchContext.findReelVideoBox(bind: Method): ReelVideoBox {
  * post doesn't implement itself, so the hook asks the post for both sizes and divides them. Fails
  * naming [patch] when there isn't one.
  */
-internal fun BytecodePatchContext.findPostSize(size: String, patch: String = FULL_SCREEN_BARS_PATCH): MethodReference {
+internal fun findPostSize(size: String, patch: String = FULL_SCREEN_BARS_PATCH): MethodReference {
     val post = classDefByOrNull(POST) ?: throw PatchException("$patch: no $POST")
     val found = post.methods.filter { method ->
         !AccessFlags.STATIC.isSet(method.accessFlags) && method.parameterTypes.isEmpty() &&
@@ -264,7 +271,7 @@ internal fun BytecodePatchContext.findPostSize(size: String, patch: String = FUL
 }
 
 /** The reel video binder, the one method opening [REEL_BIND_TRACE], as the class it's changed in holds it. */
-internal fun BytecodePatchContext.reelVideoBinder(): MutableMethod {
+internal fun reelVideoBinder(): MutableMethod {
     val binds = classesLoadingString(REEL_BIND_TRACE).flatMap { it.methods }.filter { loadsString(it, REEL_BIND_TRACE) }
     val found = binds.singleOrNull()
         ?: throw PatchException("$FULL_SCREEN_BARS_PATCH: expected one method opening \"$REEL_BIND_TRACE\", found ${binds.size}")
@@ -292,7 +299,7 @@ internal const val IG_IMAGE_VIEW = "Lcom/instagram/common/ui/widget/imageview/Ig
  */
 internal data class CoverOrder(val call: Int, val invoke: FiveRegisterInstruction, val getter: MethodReference)
 
-internal fun BytecodePatchContext.findCoverOrder(bind: Method): CoverOrder {
+internal fun findCoverOrder(bind: Method): CoverOrder {
     val code = bind.implementation?.instructions?.toList().orEmpty()
     val calls = code.indices.filter { at ->
         val called = (code[at] as? ReferenceInstruction)?.reference as? MethodReference
@@ -323,7 +330,7 @@ internal fun BytecodePatchContext.findCoverOrder(bind: Method): CoverOrder {
  * leaves those covers be (#1028). Nothing jumps to the instruction after the call, the call names both
  * registers in four bits, and `this` still holds the binder there.
  */
-internal fun BytecodePatchContext.hideReelCover() {
+internal fun hideReelCover() {
     val bind = reelVideoBinder()
     if (AccessFlags.STATIC.isSet(bind.accessFlags)) {
         throw PatchException("$FULL_SCREEN_BARS_PATCH: the reel video binder is static, so it holds no post")
@@ -370,7 +377,7 @@ internal fun BytecodePatchContext.hideReelCover() {
  * locals up to v15 are free (four when the array sits past v15), and nothing jumps to where the
  * gravity starts.
  */
-internal fun BytecodePatchContext.fitReelVideo() {
+internal fun fitReelVideo() {
     val bind = reelVideoBinder()
     if (AccessFlags.STATIC.isSet(bind.accessFlags)) {
         throw PatchException("$FULL_SCREEN_BARS_PATCH: the reel video binder is static, so it holds no post")
@@ -391,7 +398,7 @@ internal fun BytecodePatchContext.fitReelVideo() {
     val across = free[1]
     val width = free[2]
     val views = if (wide) free[3] else box.views
-    bind.addInstructionsWithLabels(
+    bind.addInstructions(
         box.gravity,
         """
             invoke-static { }, $FIT_VIDEO_HOOK
@@ -399,6 +406,7 @@ internal fun BytecodePatchContext.fitReelVideo() {
             if-eqz v$post, :instagram
             move-object/from16 v$post, v$self
             iget-object v$post, v$post, ${box.post.definingClass}->${box.post.name}:${box.post.type}
+            ${if (box.post.type != POST) "check-cast v$post, $POST" else ""}
             if-eqz v$post, :instagram
             invoke-virtual { v$post }, $postWidth
             move-result-object v$across
@@ -422,7 +430,7 @@ internal fun BytecodePatchContext.fitReelVideo() {
  * whole-item layout, after which the crop decision fills the reel within its cap. The constant
  * writes its register, so nothing reads that register's old value, and nothing jumps to it.
  */
-internal fun BytecodePatchContext.fillWideReelScreen() {
+internal fun fillWideReelScreen() {
     val renders = classesLoading(REEL_INSETS_FLAG).flatMap { it.methods }.filter { method ->
         method.implementation?.instructions?.any {
             it.opcode == Opcode.CONST_WIDE && (it as WideLiteralInstruction).wideLiteral == REEL_INSETS_FLAG
@@ -444,7 +452,7 @@ internal fun BytecodePatchContext.fillWideReelScreen() {
     val answer = render.freeLocalsAt(
         FULL_SCREEN_BARS_PATCH, wide.constant, 1, targets = listOf(plain), highest = 255, except = listOf(wide.shape),
     ).first()
-    render.addInstructionsWithLabels(
+    render.addInstructions(
         wide.constant,
         """
             invoke-static/range { v${wide.shape} .. v${wide.shape} }, $WIDE_HOOK
@@ -503,7 +511,7 @@ internal data class StoryLayout(val tall: MethodReference, val full: MethodRefer
  * a width and a height, and that one asks its own `(item, int, int)Z` check right before the whole
  * screen in the same way.
  */
-internal fun BytecodePatchContext.findStoryLayout(): StoryLayout {
+internal fun findStoryLayout(): StoryLayout {
     val opening = classesLoadingString(STORY_ASPECT_RATIO).flatMap { it.methods }.filter { loadsString(it, STORY_ASPECT_RATIO) }
     val entry = opening.singleOrNull()
         ?: throw PatchException("$FULL_SCREEN_BARS_PATCH: expected one method opening \"$STORY_ASPECT_RATIO\", found ${opening.size}")
@@ -583,7 +591,7 @@ internal fun BytecodePatchContext.findStoryLayout(): StoryLayout {
  * (the viewer fragment and its footer) then treat the screen as a shorter one too. A first local is
  * free in both, and nothing jumps back to either first instruction.
  */
-internal fun BytecodePatchContext.fillStoryScreen() {
+internal fun fillStoryScreen() {
     val layout = findStoryLayout()
     val methods = mutableClassDefBy(layout.tall.definingClass).methods
     fun own(call: MethodReference) = methods.singleOrNull {
@@ -599,7 +607,7 @@ internal fun BytecodePatchContext.fillStoryScreen() {
         }
     }
     for ((_, method) in checks) {
-        method.addInstructionsWithLabels(
+        method.addInstructions(
             0,
             """
                 invoke-static { }, $STORY_HOOK
@@ -624,7 +632,7 @@ internal data class StoryBinder(val method: Method, val item: Int, val holder: I
  * called the layout itself; on 458 the story view controller does (0Hit.A03 binds, 0JTk.A04 lays
  * out on 386421780), so the holder's type is what ties them.
  */
-internal fun BytecodePatchContext.findStoryBinder(layout: StoryLayout): StoryBinder {
+internal fun findStoryBinder(layout: StoryLayout): StoryBinder {
     val laidOut = layout.full.parameterTypes.single().toString()
     // The parameters whose class the method stores a story on.
     fun storyHolders(method: Method): List<Int> {
@@ -654,27 +662,38 @@ internal fun BytecodePatchContext.findStoryBinder(layout: StoryLayout): StoryBin
 
 /**
  * How a story gets its stickers of one kind ([list]), and the kind ([kind]) of the stickers that
- * share a post or reel. [static] when [list] is a static helper taking the kind and then the story,
- * as from 459, rather than the story's own method taking the kind.
+ * share a post or reel. [static] when [list] is a static helper taking both, as from 459, rather
+ * than the story's own method taking the kind. The helper takes the kind and then the story, or the
+ * story first ([storyFirst]) as on 460's 32-bit builds.
  */
-internal data class SharedPostStickers(val kind: FieldReference, val list: MethodReference, val static: Boolean = false)
+internal data class SharedPostStickers(
+    val kind: FieldReference,
+    val list: MethodReference,
+    val static: Boolean = false,
+    val storyFirst: Boolean = false,
+) {
+    /** The registers [list] is called on, with the story in v0 and the kind in v1. */
+    val called: String get() = if (static && !storyFirst) "{ v1, v0 }" else "{ v0, v1 }"
+}
 
 /**
  * The stickers a story shares a post or reel with (#618), read the way Instagram's own shared-reel
  * check reads them. That check, ReelItem.A0w on 454, asks the story for its stickers of one kind
  * ([SharedPostStickers.list], DK9 with 01Mb.A0m on 454) and answers yes only when one of them is a
  * reel. From 459 the check is a static method taking the story (028F.A0C on 386513489), and it asks a
- * static helper for the stickers with the kind and the story (05Um.A0B there). A reshared feed post
- * comes in the same list, so the binder asks about the list itself.
+ * static helper for the stickers with the kind and the story (05Um.A0B there). 460's 32-bit helpers
+ * take the story first (06Oe.A0A on 386614098, 05Me.A0A on 386614100), and its 64-bit one still the
+ * kind (05Jx.A0B on 386614099). A reshared feed post comes in the same list, so the binder asks about
+ * the list itself.
  */
-internal fun BytecodePatchContext.findSharedPostStickers(): SharedPostStickers {
+internal fun findSharedPostStickers(): SharedPostStickers {
     val check = findSharedReelCheck()
     val code = check.implementation?.instructions?.toList().orEmpty()
     val calls = code.indices.filter { at ->
         val call = (code[at] as? ReferenceInstruction)?.reference as? MethodReference
         call != null && call.returnType == "Ljava/util/List;" && when (code[at].opcode) {
             Opcode.INVOKE_VIRTUAL -> call.definingClass == STORY_REEL_ITEM && call.parameterTypes.size == 1
-            Opcode.INVOKE_STATIC -> call.parameterTypes.size == 2 && isA(STORY_REEL_ITEM, call.parameterTypes[1].toString())
+            Opcode.INVOKE_STATIC -> call.parameterTypes.size == 2 && call.parameterTypes.count { isA(STORY_REEL_ITEM, it.toString()) } == 1
             else -> false
         }
     }
@@ -685,12 +704,13 @@ internal fun BytecodePatchContext.findSharedPostStickers(): SharedPostStickers {
     val static = code[at].opcode == Opcode.INVOKE_STATIC
     // The story: `this` of the story's own check, the one parameter of the static one, the last register either way.
     val story = check.implementation!!.registerCount - 1
-    val (storyArgument, kindArgument) = if (static) call.registerD to call.registerC else call.registerC to call.registerD
+    val storyFirst = static && isA(STORY_REEL_ITEM, list.parameterTypes[0].toString())
+    val (storyArgument, kindArgument) = if (static && !storyFirst) call.registerD to call.registerC else call.registerC to call.registerD
     val loaded = code.getOrNull(at - 1)
     val kind = (loaded as? ReferenceInstruction)?.reference as? FieldReference
     if (call.registerCount != 2 || storyArgument != story || loaded == null || kind == null ||
         loaded.opcode != Opcode.SGET_OBJECT || (loaded as OneRegisterInstruction).registerA != kindArgument ||
-        kind.type != list.parameterTypes[0].toString()
+        kind.type != list.parameterTypes[if (storyFirst) 1 else 0].toString()
     ) {
         throw PatchException("$FULL_SCREEN_BARS_PATCH: the shared-reel check doesn't ask for the story's stickers of one kind")
     }
@@ -708,6 +728,7 @@ internal fun BytecodePatchContext.findSharedPostStickers(): SharedPostStickers {
         ImmutableFieldReference(kind.definingClass, kind.name, kind.type),
         ImmutableMethodReference(list.definingClass, list.name, list.parameterTypes, list.returnType),
         static,
+        storyFirst,
     )
 }
 
@@ -718,7 +739,7 @@ internal fun BytecodePatchContext.findSharedPostStickers(): SharedPostStickers {
  * (028F.A0C on 386513489), so the static booleans taking just a story that read that constant count
  * too. That constant is the field ProductType's static initializer stores right after naming [CLIPS].
  */
-private fun BytecodePatchContext.findSharedReelCheck(): Method {
+private fun findSharedReelCheck(): Method {
     val productType = classDefByOrNull(REEL_PRODUCT_TYPE)
         ?: throw PatchException("$FULL_SCREEN_BARS_PATCH: $REEL_PRODUCT_TYPE isn't in this Instagram")
     val setup = productType.methods.singleOrNull { it.name == "<clinit>" }?.implementation?.instructions?.toList().orEmpty()
@@ -765,7 +786,7 @@ private fun BytecodePatchContext.findSharedReelCheck(): Method {
  * second (holder) layout behind another check ([StoryLayout.reset]), which sizes the same frame to
  * the whole room again, so its one return hands the frame over too.
  */
-internal fun BytecodePatchContext.layStoriesOutAsTheyBind() {
+internal fun layStoriesOutAsTheyBind() {
     val layout = findStoryLayout()
     val found = findStoryBinder(layout)
     val stickers = findSharedPostStickers()
@@ -788,14 +809,14 @@ internal fun BytecodePatchContext.layStoriesOutAsTheyBind() {
         })
     }
 
-    binder.addInstructionsWithLabels(
+    binder.addInstructions(
         0,
         """
             const/4 v1, 0x0
             if-eqz v$item, :ask
             move-object/from16 v0, v$item
             sget-object v1, ${stickers.kind}
-            ${if (stickers.static) "invoke-static { v1, v0 }" else "invoke-virtual { v0, v1 }"}, ${stickers.list}
+            ${if (stickers.static) "invoke-static" else "invoke-virtual"} ${stickers.called}, ${stickers.list}
             move-result-object v1
             invoke-static { v1 }, $SHARES_POST_HOOK
             move-result v1

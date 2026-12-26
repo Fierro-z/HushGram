@@ -5,9 +5,9 @@
 package app.morphe.patches.instagram.stories.loop
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
 import app.morphe.patches.instagram.misc.extension.enableStatus
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
@@ -45,8 +45,8 @@ private const val STORY_ITEM = "Lcom/instagram/model/reels/ReelItem;"
 // 457 moved it from 456's 0x810f6b00015603, and reads it a second time outside the viewer: its story
 // video bookmarks (06M0, through 0NOA.A00) log "loop" as a reason when the test is on. That read is
 // left to Instagram.
-// 459 moved it from 458's 0x810f1700015501.
-internal const val STORY_LOOP_FLAG = 0x810eed00015494L
+// 460 moved it from 459's 0x810eed00015494.
+internal const val STORY_LOOP_FLAG = 0x810eb50001542cL
 
 /**
  * Plays a story again when it ends instead of moving on. In the default selection with its switch
@@ -55,7 +55,7 @@ internal const val STORY_LOOP_FLAG = 0x810eed00015494L
  * that's done starts over, so both get Instagram's own handling.
  */
 @Suppress("unused")
-val loopStoryPatch = bytecodePatch(
+val loopStoryPatch = patch(
     name = "Loop a story",
     description = "Plays a story again from the start when it ends, instead of moving on to the next one. Tap or " +
         "swipe to move on. With it off, Loop this story in a story's menu loops just that one. Starts off. " +
@@ -77,7 +77,7 @@ val loopStoryPatch = bytecodePatch(
  * The check tells [ASKING] its story item first thing, so a story looped from its menu (#610) gets
  * its yes. Nothing jumps back to the check's start, or this fails before anything changes.
  */
-internal fun BytecodePatchContext.loopStories() {
+internal fun loopStories() {
     val read = findStoryLoop()
     val check = mutableClassDefBy(read.type).methods.single {
         it.name == read.name && it.returnType == read.returnType &&
@@ -99,7 +99,7 @@ private fun refuse(detail: String): Nothing = throw PatchException("$PATCH: $det
  * since that's where a photo starts over. Fails before anything changes when any of it isn't so,
  * since that's an update this patch hasn't seen.
  */
-internal fun BytecodePatchContext.findStoryLoop(): FlagLoad {
+internal fun findStoryLoop(): FlagLoad {
     val done = uniqueMethod(PATCH, "finished story handler", StoryItemDoneFingerprint)
     val flag = STORY_LOOP_FLAG.toString(16)
     val all = findFlagLoads(PATCH, STORY_LOOP_FLAG, "Z")

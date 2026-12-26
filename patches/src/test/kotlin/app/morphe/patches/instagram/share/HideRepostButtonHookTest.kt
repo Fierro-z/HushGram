@@ -79,14 +79,14 @@ class HideRepostButtonHookTest {
     fun theGetterAndEveryTreeReadAreHooked() {
         val context = PatchContexts.of(classes())
 
-        val sites = context.findRepostSites()
+        val sites = findRepostSites()
         assertEquals("A3o", sites.getter)
         assertEquals(listOf(2 to 2, 6 to 3), sites.reads.map { it.at to it.register })
         assertTrue(sites.reads.all { it.type == READER })
-        context.guardRepostGetter(sites.getter!!)
-        sites.reads.groupBy { Triple(it.type, it.name, it.parameters) }.values.forEach { context.filterRepostReads(it) }
-        val feedUfi = context.findFeedUfiSite()
-        context.hideFeedUfi(feedUfi)
+        guardRepostGetter(sites.getter!!)
+        sites.reads.groupBy { Triple(it.type, it.name, it.parameters) }.values.forEach { filterRepostReads(it) }
+        val feedUfi = findFeedUfiSite()
+        hideFeedUfi(feedUfi)
 
         assertGetterGuarded("stand-in", context.mutableClassDefBy(MEDIA).methods.single { it.name == "A3o" })
         val reader = context.mutableClassDefBy(READER).methods.single()
@@ -100,45 +100,45 @@ class HideRepostButtonHookTest {
     @Test
     fun aSecondGetterFailsThePatch() {
         val context = PatchContexts.of(classes(secondGetter = true))
-        assertThrows(PatchException::class.java) { context.findRepostSites() }
+        assertThrows(PatchException::class.java) { findRepostSites() }
     }
 
     /** Without the field's name, the getter could be any Boolean the model keys by that number. */
     @Test
     fun aGetterWithoutTheFieldsNameFailsThePatch() {
         val context = PatchContexts.of(classes(getterString = false))
-        assertThrows(PatchException::class.java) { context.findRepostSites() }
+        assertThrows(PatchException::class.java) { findRepostSites() }
     }
 
     @Test
     fun aGetterWithNoRegisterToSpareFailsThePatch() {
         val context = PatchContexts.of(classes(getterRegisters = 1))
-        assertThrows(PatchException::class.java) { context.findRepostSites() }
+        assertThrows(PatchException::class.java) { findRepostSites() }
     }
 
     /** A read whose answer isn't moved out straight away is a shape the filter can't follow. */
     @Test
     fun aReadDroppingItsAnswerFailsThePatch() {
         val context = PatchContexts.of(classes(dropsAnswer = true))
-        assertThrows(PatchException::class.java) { context.findRepostSites() }
+        assertThrows(PatchException::class.java) { findRepostSites() }
     }
 
     @Test
     fun noTreeReadFailsThePatch() {
         val context = PatchContexts.of(classes().filter { it.type != READER })
-        assertThrows(PatchException::class.java) { context.findRepostSites() }
+        assertThrows(PatchException::class.java) { findRepostSites() }
     }
 
     @Test
     fun noFeedUfiBinderFailsThePatch() {
         val context = PatchContexts.of(classes().filter { it.type != UFI_BINDER })
-        assertThrows(PatchException::class.java) { context.findFeedUfiSite() }
+        assertThrows(PatchException::class.java) { findFeedUfiSite() }
     }
 
     @Test
     fun aNativeBranchToShareCannotSkipHidingRepost() {
         val context = PatchContexts.of(listOf(feedUfiBinder(branchToShare = true)))
-        context.hideFeedUfi(context.findFeedUfiSite())
+        hideFeedUfi(findFeedUfiSite())
         val code = context.mutableClassDefBy(UFI_BINDER).methods.single().implementation!!.instructions
         val branch = code.filterIsInstance<BuilderOffsetInstruction>().single()
         val hide = code.indexOfFirst { it.names(REPOSTS_FEED_UFI) }
@@ -148,9 +148,9 @@ class HideRepostButtonHookTest {
     @Test
     fun theComponentRendererHidesItsWholeResultBeforeNativeDrawing() {
         val context = PatchContexts.of(listOf(feedComponent()))
-        val render = context.findFeedRepostComponent()
+        val render = findFeedRepostComponent()
         assertEquals("an unmerged renderer is guarded first thing", 0, render.at)
-        context.hideFeedComponent(render)
+        hideFeedComponent(render)
         assertComponentGuarded(context.mutableClassDefBy(render.method.definingClass).methods.single(), 0)
     }
 
@@ -161,9 +161,9 @@ class HideRepostButtonHookTest {
     @Test
     fun aMergedRendererHidesOnlyItsRepostPart() {
         val context = PatchContexts.of(listOf(mergedComponent()))
-        val render = context.findFeedRepostComponent()
+        val render = findFeedRepostComponent()
         assertEquals("the Repost part starts after its class check", 7, render.at)
-        context.hideFeedComponent(render)
+        hideFeedComponent(render)
         val method = context.mutableClassDefBy(render.method.definingClass).methods.single()
         assertComponentGuarded(method, 7)
         val code = method.implementation!!.instructions.toList()
@@ -175,7 +175,7 @@ class HideRepostButtonHookTest {
     @Test
     fun aMergedRendererWithTwoRepostPartsFailsThePatch() {
         assertThrows(PatchException::class.java) {
-            PatchContexts.of(listOf(mergedComponent(otherDrawsRepost = true))).findFeedRepostComponent()
+            PatchContexts.of(listOf(mergedComponent(otherDrawsRepost = true))).let { _ -> findFeedRepostComponent() }
         }
     }
 
@@ -186,26 +186,26 @@ class HideRepostButtonHookTest {
     @Test
     fun aLabelNumberedForAnotherBuildIsStillFound() {
         val context = PatchContexts.of(listOf(feedComponent(label = 0x7f136e0f)))
-        assertEquals("Lfixture/RepostComponent;", context.findFeedRepostComponent().method.definingClass)
+        assertEquals("Lfixture/RepostComponent;", findFeedRepostComponent().method.definingClass)
     }
 
     @Test
     fun missingAmbiguousOrChangedComponentRenderersFailThePatch() {
-        assertThrows(PatchException::class.java) { PatchContexts.of(classes()).findFeedRepostComponent() }
+        assertThrows(PatchException::class.java) { PatchContexts.of(classes()).let { _ -> findFeedRepostComponent() } }
         assertThrows(PatchException::class.java) {
-            PatchContexts.of(listOf(feedComponent(), feedComponent("Lfixture/OtherComponent;"))).findFeedRepostComponent()
+            PatchContexts.of(listOf(feedComponent(), feedComponent("Lfixture/OtherComponent;"))).let { _ -> findFeedRepostComponent() }
         }
         assertThrows(PatchException::class.java) {
-            PatchContexts.of(listOf(feedComponent(role = "android.widget.ImageView"))).findFeedRepostComponent()
+            PatchContexts.of(listOf(feedComponent(role = "android.widget.ImageView"))).let { _ -> findFeedRepostComponent() }
         }
         val noLocals = PatchContexts.of(listOf(feedComponent(registers = 2)))
-        assertThrows(PatchException::class.java) { noLocals.hideFeedComponent(noLocals.findFeedRepostComponent()) }
+        assertThrows(PatchException::class.java) { hideFeedComponent(findFeedRepostComponent()) }
     }
 
     @Test
     fun noModelFailsThePatch() {
         val context = PatchContexts.of(classes().filter { it.type != MEDIA })
-        assertThrows(PatchException::class.java) { context.findRepostSites() }
+        assertThrows(PatchException::class.java) { findRepostSites() }
     }
 
     @Test
@@ -269,7 +269,9 @@ class HideRepostButtonHookTest {
         var checked = 0
         for (version in versions) {
             for (bundle in Fixtures.files { it.extension == "apks" && it.name.contains("-$version-") }) {
-                hidesTheButtonIn(bundle, bundle.name, reads = 10, pinned = bundle.name.contains("-386314341."))
+                // 459 had a tenth, LX/0BeZ;->A01 on 386513489. No other method of 386614099 loads the hash but
+                // Media's own and the feed's like, comment and repost row, which the patch reads apart.
+                hidesTheButtonIn(bundle, bundle.name, reads = 9, pinned = bundle.name.contains("-386314341."))
                 checked++
             }
         }
@@ -303,13 +305,13 @@ class HideRepostButtonHookTest {
         holders += states + FixtureDex.classesCreating(bundle, states.mapTo(HashSet()) { it.type })
         val context = PatchContexts.of(FixtureDex.withStringPools(bundle, holders.distinctBy { it.type }))
 
-        val state = context.findFeedRepostState()
-        val sites = context.findRepostSites()
+        val state = findFeedRepostState()
+        val sites = findRepostSites()
         val found = "$label: tree reads ${sites.reads.map { "${it.type}->${it.name}" }}"
         if (reads != null) assertEquals(found, reads, sites.reads.size) else assertTrue(found, sites.reads.isNotEmpty())
-        val feedUfi = context.findFeedUfiSite()
-        val component = context.findFeedRepostComponent()
-        val hooks = context.repostHookMethods(state, sites, feedUfi, component)
+        val feedUfi = findFeedUfiSite()
+        val component = findFeedRepostComponent()
+        val hooks = repostHookMethods(state, sites, feedUfi, component)
         val readsFirst = readsBeforeWrites(state, sites)
         requireSeparateMethods(hooks, readsFirst)
         if (pinned) {
@@ -332,12 +334,12 @@ class HideRepostButtonHookTest {
             .implementation!!.instructions.filterIsInstance<BuilderOffsetInstruction>()
             .filter { it.target.location.index == feedUfi.insert }
         assertTrue("$label: expected native repost branches converging on Share", branchesToShare.isNotEmpty())
-        context.hideFeedState(state)
-        context.guardRepostSites(sites)
+        hideFeedState(state)
+        guardRepostSites(sites)
         val byMethod = sites.reads.groupBy { Triple(it.type, it.name, it.parameters) }
-        byMethod.values.forEach { context.filterRepostReads(it) }
-        context.hideFeedUfi(feedUfi)
-        context.hideFeedComponent(component)
+        byMethod.values.forEach { filterRepostReads(it) }
+        hideFeedUfi(feedUfi)
+        hideFeedComponent(component)
 
         val held = sites.held
         if (held == null) {
@@ -348,10 +350,20 @@ class HideRepostButtonHookTest {
             // 458 holds the field: the refresh's write of it takes the filter's answer.
             val refresh = context.mutableClassDefBy(MEDIA).methods.single { it.name == held.refresh.name && it.parameterTypes.size == 2 }
             val code = refresh.implementation!!.instructions.toList()
-            val write = code.indexOfFirst { (it as? ReferenceInstruction)?.reference?.toString() == held.value.toString() && it.opcode == Opcode.IPUT_OBJECT }
-            assertTrue("$label: the held write", write > 1)
+            // 460's armeabi-v7a hands it to the holder's own setter, whose last argument it is.
+            val write = held.writeIndex + 2
+            fun Instruction.stores() = opcode == Opcode.IPUT_OBJECT && (this as ReferenceInstruction).reference.toString() == held.value.toString()
+            val setter = (code[write] as ReferenceInstruction).reference as? MethodReference
+            val writes = if (setter == null) code[write].stores() else context.classDefBy(setter.definingClass).methods
+                .single { it.name == setter.name && it.parameterTypes == setter.parameterTypes }.implementation!!.instructions.any { it.stores() }
+            assertTrue("$label: the held write", writes)
+            val written = when (val step = code[write]) {
+                is TwoRegisterInstruction -> step.registerA
+                is FiveRegisterInstruction -> listOf(step.registerC, step.registerD, step.registerE, step.registerF, step.registerG)[step.registerCount - 1]
+                else -> (step as RegisterRangeInstruction).let { it.startRegister + it.registerCount - 1 }
+            }
             assertTrue("$label: the filter before it", code[write - 2].names(REPOSTS_ELIGIBLE))
-            assertEquals("$label: its answer goes in", (code[write] as TwoRegisterInstruction).registerA, (code[write - 1] as OneRegisterInstruction).registerA)
+            assertEquals("$label: its answer goes in", written, (code[write - 1] as OneRegisterInstruction).registerA)
             assertEquals("$label: one filter in the refresh", 1, code.count { it.names(REPOSTS_ELIGIBLE) })
         }
         for ((key, reads) in byMethod) {

@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.profile.threads
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -23,6 +23,7 @@ import com.android.tools.smali.dexlib2.iface.instruction.Instruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.RegisterRangeInstruction
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableClassDef
 import com.android.tools.smali.dexlib2.immutable.ImmutableField
@@ -52,7 +53,7 @@ class EmptyProfilePromptHookTest {
 
     @Test
     fun eachGridsPromptAndNullTestAreFound() {
-        val sites = PatchContexts.of(PromptFixture.classes()).findEmptyProfilePrompt()
+        val sites = PatchContexts.of(PromptFixture.classes()).let { _ -> findEmptyProfilePrompt() }
 
         assertEquals(listOf(PromptFixture.GRID, PromptFixture.MEDIA), sites.map { it.owner })
         for (site in sites) {
@@ -66,14 +67,27 @@ class EmptyProfilePromptHookTest {
         assertEquals("the config's register in each grid", listOf(3, 4), sites.map { it.config })
     }
 
+    /** 460's builder takes the line it shows as an enum constant, ahead of the config (0LIw.A01 on 386614099). */
+    @Test
+    fun aBuilderTakingTheLineAsAnEnumIsFoundToo() {
+        val context = PatchContexts.of(PromptFixture.classes(enumLine = true))
+        val sites = findEmptyProfilePrompt()
+        assertEquals(listOf(3, 4), sites.map { it.config })
+        assertEquals(setOf(PromptFixture.CONFIG), sites.map { it.configType }.toSet())
+        assertEquals(setOf(PromptFixture.builder("A01", enumLine = true)), sites.map { it.builder }.toSet())
+        val originals = sites.map { NeutralNativePath(context.adapter(it)) }
+        hideEmptyProfilePrompt(sites)
+        sites.forEachIndexed { at, site -> assertHooked("the enum's ${site.owner}", context, site, originals[at]) }
+    }
+
     /** The prompt goes to the extension after it's filled and the test reads the extension's answer; the rest is Instagram's own. */
     @Test
     fun theConfigGoesThroughTheExtension() {
         val context = PatchContexts.of(PromptFixture.classes())
-        val sites = context.findEmptyProfilePrompt()
+        val sites = findEmptyProfilePrompt()
         val originals = sites.map { NeutralNativePath(context.adapter(it)) }
 
-        context.hideEmptyProfilePrompt(sites)
+        hideEmptyProfilePrompt(sites)
 
         sites.forEachIndexed { at, site ->
             val filter = assertHooked("the stand-in ${site.owner}", context, site, originals[at])
@@ -99,7 +113,7 @@ class EmptyProfilePromptHookTest {
             PromptFixture.classes(extension = PromptFixture.fakeExtension(filter = false)) to "the extension has no public static $EMPTY_ROW",
         )
         for ((classes, expected) in cases) {
-            val failure = assertThrows(expected, PatchException::class.java) { PatchContexts.of(classes).findEmptyProfilePrompt() }
+            val failure = assertThrows(expected, PatchException::class.java) { PatchContexts.of(classes).let { _ -> findEmptyProfilePrompt() } }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             assertTrue(failure.message!!, failure.message!!.startsWith("Hide the Threads button: the empty profile prompt: "))
         }
@@ -115,11 +129,11 @@ class EmptyProfilePromptHookTest {
         for (bundle in bundles) {
             val label = "${bundle.parentFile.name}/${bundle.name}"
             val context = PatchContexts.of(slice(bundle))
-            val sites = context.findEmptyProfilePrompt()
+            val sites = PatchContexts.on(context) { findEmptyProfilePrompt() }
             assertEquals("$label: both grids", EMPTY_STATE_UPDATES.size, sites.map { it.owner }.toSet().size)
             val originals = sites.map { NeutralNativePath(context.adapter(it)) }
 
-            context.hideEmptyProfilePrompt(sites)
+            PatchContexts.on(context) { hideEmptyProfilePrompt(sites) }
 
             sites.forEachIndexed { at, site -> assertHooked("$label ${site.owner}", context, site, originals[at]) }
             checked++
@@ -127,11 +141,16 @@ class EmptyProfilePromptHookTest {
         assertEquals("every build is read", Fixtures.BUILDS, checked)
     }
 
-    /** The classes loading either grid's name, and the extension, as the finder reads them. */
+    /** The classes loading either grid's name, the types their static (Context, .., ..)V calls take, and the extension, as the finder reads them. */
     private fun slice(bundle: File): List<ClassDef> {
         val classes = EMPTY_STATE_UPDATES.flatMap { FixtureDex.classesLoading(bundle, it) }.distinctBy { it.type }
         assertTrue("${bundle.name}: nothing loads the grids' names", classes.isNotEmpty())
-        return classes + ExtensionDex.classDef(THREADS_BUTTON)
+        val taken = classes.flatMap { it.methods }.flatMap { it.code() }
+            .filter { it.opcode == Opcode.INVOKE_STATIC || it.opcode == Opcode.INVOKE_STATIC_RANGE }
+            .map { (it as ReferenceInstruction).reference as MethodReference }
+            .filter { it.returnType == "V" && it.parameterTypes.size == 3 && it.parameterTypes[0].toString() == "Landroid/content/Context;" }
+            .flatMap { call -> call.parameterTypes.drop(1).map { it.toString() } }.filter { it.startsWith("LX/") }.toSet()
+        return (classes + FixtureDex.classes(bundle, taken).values).distinctBy { it.type } + ExtensionDex.classDef(THREADS_BUTTON)
     }
 
     /**
@@ -200,7 +219,11 @@ internal object PromptFixture {
     const val BUILD = 6
     const val TEST = 13
 
-    fun builder(name: String) = "$PROMPTS->$name($CONTEXT${CONFIG}Ljava/lang/Integer;)V"
+    /** Which of the prompt's lines it shows, as 460 names it. */
+    private const val LINE = "Lfixture/PromptLine;"
+
+    fun builder(name: String, enumLine: Boolean = false) =
+        if (enumLine) "$PROMPTS->$name($CONTEXT$LINE$CONFIG)V" else "$PROMPTS->$name($CONTEXT${CONFIG}Ljava/lang/Integer;)V"
 
     private fun method(owner: String, name: String, parameters: List<String>, returns: String, flags: Int, registers: Int, smali: String): Method {
         val method = MutableMethod(
@@ -209,14 +232,14 @@ internal object PromptFixture {
                 ImmutableMethodImplementation(registers, emptyList(), null, null),
             ),
         )
-        method.addInstructionsWithLabels(0, smali.trimIndent())
+        method.addInstructions(0, smali.trimIndent())
         return ImmutableMethod.of(method)
     }
 
     /** One adapter's A12, the config in [config] and p0 in v5. */
     private fun update(
         owner: String, name: String, trace: String, config: Int, builder: String, builds: Int, jumpIn: Boolean, test: Boolean,
-        loadingWrites: Boolean,
+        loadingWrites: Boolean, enumLine: Boolean,
     ): Method {
         val cfg = "v$config"
         val loading = if (loadingWrites) {
@@ -231,7 +254,7 @@ internal object PromptFixture {
             new-instance $cfg, $CONFIG
             invoke-direct { $cfg }, $CONFIG-><init>()V
             ${if (jumpIn) "if-eqz v1, :after" else "const/4 v2, 0x0"}
-            ${List(builds) { "invoke-static { v1, $cfg, v2 }, ${builder(builder)}" }.joinToString("\n").ifEmpty { "nop" }}
+            ${List(builds) { "invoke-static { v1, ${if (enumLine) "v2, $cfg" else "$cfg, v2"} }, ${builder(builder, enumLine)}" }.joinToString("\n").ifEmpty { "nop" }}
             :after
             const/4 v2, 0x2
             iget-boolean v0, p0, $owner->A0K:Z
@@ -273,15 +296,19 @@ internal object PromptFixture {
         test: Boolean = true,
         loadingWrites: Boolean = true,
         mediaBuilder: String = "A01",
+        enumLine: Boolean = false,
         extension: ClassDef = ExtensionDex.classDef(THREADS_BUTTON),
     ): List<ClassDef> {
         val gridTrace = EMPTY_STATE_UPDATES[0]
         val gridMethods = listOf("A12", "A13").take(if (twice) 2 else 1).map {
-            update(GRID, it, gridTrace, 3, "A01", builds, jumpIn, test, loadingWrites)
+            update(GRID, it, gridTrace, 3, "A01", builds, jumpIn, test, loadingWrites, enumLine)
         }
         val classes = mutableListOf(adapter(GRID, gridMethods))
         if (media) {
-            classes += adapter(MEDIA, listOf(update(MEDIA, "A12", EMPTY_STATE_UPDATES[1], 4, mediaBuilder, 1, false, true, true)))
+            classes += adapter(MEDIA, listOf(update(MEDIA, "A12", EMPTY_STATE_UPDATES[1], 4, mediaBuilder, 1, false, true, true, enumLine)))
+        }
+        if (enumLine) {
+            classes += ImmutableClassDef(LINE, AccessFlags.PUBLIC.value or AccessFlags.ENUM.value, "Ljava/lang/Enum;", null, null, null, emptyList(), emptyList())
         }
         return classes + extension
     }

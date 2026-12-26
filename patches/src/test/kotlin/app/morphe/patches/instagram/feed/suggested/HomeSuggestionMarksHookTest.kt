@@ -40,7 +40,7 @@ class HomeSuggestionMarksHookTest {
     @Test
     fun aBuildWithoutTheMediaLeavesTheMarksOut() {
         val context = PatchContexts.of(listOf(ExtensionDex.classDef(FEED_SUGGESTIONS)))
-        assertNull(context.homeSuggestionMarksOrWarn())
+        assertNull(homeSuggestionMarksOrWarn())
         for (name in listOf("inventorySource", "suggestedFlag")) {
             val built = ExtensionDex.classDef(FEED_SUGGESTIONS).methods.single { it.name == name }.code().map { it.opcode }
             assertEquals(name, built, context.stub(name).map { it.opcode })
@@ -61,9 +61,9 @@ class HomeSuggestionMarksHookTest {
             val MEDIA = FixtureDex.models(bundle).media
             val where = "${bundle.parentFile.name}/${bundle.name}"
             val context = PatchContexts.of(
-                FixtureDex.classes(bundle, setOf(MEDIA)).values.toList() + ExtensionDex.classDef(FEED_SUGGESTIONS),
+                FixtureDex.classes(bundle, setOf(MEDIA) + FixtureDex.models(bundle).holders).values.toList() + ExtensionDex.classDef(FEED_SUGGESTIONS),
             )
-            requireNotNull(context.homeSuggestionMarksOrWarn()) { "$where: the marks weren't found" }.write()
+            requireNotNull(homeSuggestionMarksOrWarn()) { "$where: the marks weren't found" }.write()
 
             val source = context.stub("inventorySource")
             assertEquals(

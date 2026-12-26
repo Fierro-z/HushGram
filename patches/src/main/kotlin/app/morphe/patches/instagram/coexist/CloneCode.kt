@@ -6,7 +6,10 @@ package app.morphe.patches.instagram.coexist
 
 import app.morphe.patcher.StringComparisonType
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.classDefByStrings
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.settings.EXTENSION_ROOT
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -113,6 +116,9 @@ private val CALLER_SOURCES = setOf(
 )
 private const val PROCESS_NAME_FIELD = "processName"
 
+/** The names Instagram's own release or debug check compares with. */
+private val RELEASE_AND_DEBUG_NAMES = setOf(INSTAGRAM, "$INSTAGRAM.debug", "com.instagram.app")
+
 /** Dextricks' native helper that reports a class loader chain to the system on the loading app's behalf. */
 private const val DEX_REPORT_ARROW = "Lcom/facebook/common/dextricks/achilles/Achilles\$Arrow;"
 
@@ -124,7 +130,7 @@ private fun Instruction.isStringLoad() = opcode == Opcode.CONST_STRING || opcode
 
 private fun Instruction.string() = ((this as ReferenceInstruction).reference as StringReference).string
 
-private fun isPool(method: Method, code: List<Instruction>) =
+internal fun isPool(method: Method, code: List<Instruction>) =
     AccessFlags.STATIC.isSet(method.accessFlags) && method.returnType == STRING &&
         method.parameterTypes.map(Any::toString) == listOf("I") &&
         code.any { it.opcode == Opcode.PACKED_SWITCH || it.opcode == Opcode.SPARSE_SWITCH }
@@ -136,14 +142,14 @@ private fun addresses(code: List<Instruction>): Pair<IntArray, Map<Int, Int>> {
     return address to (0 until code.size).associateBy { address[it] }
 }
 
-private class Load(val text: String, val register: Int, val pooled: Boolean)
+internal class Load(val text: String, val register: Int, val pooled: Boolean)
 
 /** What Redex's static `(int)String` pools answer, each read once. */
-private class Pools(private val context: BytecodePatchContext) {
+internal class Pools {
     private val tables = HashMap<String, Map<Int, String>>()
 
     fun answer(pool: MethodReference, number: Int): String? = tables.getOrPut("${pool.definingClass}->${pool.name}") {
-        val method = context.classDefByOrNull(pool.definingClass)?.methods?.singleOrNull {
+        val method = classDefByOrNull(pool.definingClass)?.methods?.singleOrNull {
             it.name == pool.name && it.returnType == STRING && it.parameterTypes.map(Any::toString) == listOf("I")
         }
         method?.implementation?.instructions?.toList()?.let { answers(it) }.orEmpty()
@@ -186,14 +192,14 @@ private class Pools(private val context: BytecodePatchContext) {
 
 private class Verdict(val use: SelfUse?, val why: String, val comparedElsewhere: Boolean = false)
 
-private fun arguments(instruction: Instruction): List<Int> = when (instruction) {
+internal fun arguments(instruction: Instruction): List<Int> = when (instruction) {
     is FiveRegisterInstruction -> listOf(instruction.registerC, instruction.registerD, instruction.registerE,
         instruction.registerF, instruction.registerG).take(instruction.registerCount)
     is RegisterRangeInstruction -> (instruction.startRegister until instruction.startRegister + instruction.registerCount).toList()
     else -> emptyList()
 }
 
-private fun Instruction.writes(register: Int): Boolean {
+internal fun Instruction.writes(register: Int): Boolean {
     if (!opcode.setsRegister()) return false
     val first = (this as? OneRegisterInstruction)?.registerA ?: return false
     return first == register || (opcode.setsWideRegister() && first + 1 == register)
@@ -210,7 +216,7 @@ private val ENDS = setOf(Opcode.RETURN_VOID, Opcode.RETURN, Opcode.RETURN_OBJECT
 private val JUMPS = setOf(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32)
 
 /** Every instruction reachable from [at] that reads [register] before anything writes it again, in order. */
-private fun readers(code: List<Instruction>, at: Int, register: Int): List<Int> {
+internal fun readers(code: List<Instruction>, at: Int, register: Int): List<Int> {
     val (address, index) = addresses(code)
     val found = sortedSetOf<Int>()
     val seen = HashSet<Int>()
@@ -269,14 +275,14 @@ private class Sorter(private val pools: Pools, private val authorities: Collecti
         return null
     }
 
-    fun sort(code: List<Instruction>, at: Int, register: Int): Verdict {
+    fun sort(method: Method, code: List<Instruction>, at: Int, register: Int): Verdict {
         // Redex replaced the call with its answer and left the call behind, unread.
         for (near in maxOf(0, at - 4)..minOf(code.lastIndex, at + 4)) {
             if (isPackageNameCall(code[near]) && code.getOrNull(near + 1)?.opcode != Opcode.MOVE_RESULT_OBJECT) {
                 return Verdict(SelfUse.INLINED, SelfUse.INLINED.what)
             }
         }
-        val verdicts = readers(code, at, register).map { use(code, it, register) }
+        val verdicts = readers(code, at, register).map { use(method, code, it, register) }
         if (verdicts.isEmpty()) return Verdict(null, "nothing reads it")
         val self = verdicts.firstOrNull { it.use != null }
         val elsewhere = verdicts.firstOrNull { it.comparedElsewhere }
@@ -287,7 +293,27 @@ private class Sorter(private val pools: Pools, private val authorities: Collecti
         }
     }
 
-    private fun use(code: List<Instruction>, at: Int, register: Int): Verdict {
+    /**
+     * Whether [method] only tells if the package name its caller hands it, in register [value], is the
+     * running app's release or debug name. Up to 459 the shared helper looked the name up in a list of the
+     * two (LX/08m3;->A0e on 386513489). 460 compares it with each in turn (LX/08Tk;->A0g on 386614099), and
+     * with com.instagram.app when the caller asks for that one too, for the same callers. A method that
+     * compares the name with any other app's, or does anything else with it, isn't that check.
+     */
+    private fun tellsReleaseOrDebug(method: Method, code: List<Instruction>, value: Int): Boolean {
+        val parameters = method.parameterTypes.map(Any::toString)
+        if (!AccessFlags.STATIC.isSet(method.accessFlags) || method.returnType != "Z" || parameters != listOf(STRING, "Z")) return false
+        val name = method.implementation!!.registerCount - 2
+        if (value != name || code.any { it.writes(name) }) return false
+        val compared = code.indices.filter { code[it].reads(name) }.map { at ->
+            val called = (code[at] as? ReferenceInstruction)?.reference as? MethodReference
+            if (called?.definingClass != STRING || called.name != "equals") return false
+            stringIn(code, at, arguments(code[at]).firstOrNull { it != name } ?: return false)
+        }
+        return compared.containsAll(listOf(INSTAGRAM, "$INSTAGRAM.debug")) && compared.all { it in RELEASE_AND_DEBUG_NAMES }
+    }
+
+    private fun use(method: Method, code: List<Instruction>, at: Int, register: Int): Verdict {
         val instruction = code[at]
         val called = (instruction as? ReferenceInstruction)?.reference as? MethodReference
         if (called == null) {
@@ -331,6 +357,7 @@ private class Sorter(private val pools: Pools, private val authorities: Collecti
                 source == PROCESS_NAME_FIELD || source != null && source.substringAfter("->").substringBefore('(') in NAME_SOURCES &&
                     source.endsWith("()$STRING") -> Verdict(SelfUse.NAME_CHECK, SelfUse.NAME_CHECK.what)
                 source != null && source in CALLER_SOURCES -> Verdict(SelfUse.CALLER_CHECK, SelfUse.CALLER_CHECK.what)
+                tellsReleaseOrDebug(method, code, arguments[1 - position]) -> Verdict(SelfUse.RELEASE_AND_DEBUG, SelfUse.RELEASE_AND_DEBUG.what)
                 else -> Verdict(null, "compared with ${source ?: "a value this can't trace"}", comparedElsewhere = true)
             }
         }
@@ -350,8 +377,8 @@ private fun movedAuthority(text: String, authority: String, clone: String) =
  * Sorts every load of Instagram's package name and of [authorities] in the app's code, and finds
  * the extension's own answer, without changing anything.
  */
-internal fun BytecodePatchContext.planClone(clone: String, authorities: Collection<String>): ClonePlan {
-    val pools = Pools(this)
+internal fun planClone(clone: String, authorities: Collection<String>): ClonePlan {
+    val pools = Pools()
     val sorter = Sorter(pools, authorities)
     val types = LinkedHashSet<String>()
     classesLoadingString(INSTAGRAM).mapTo(types) { it.type }
@@ -384,7 +411,7 @@ internal fun BytecodePatchContext.planClone(clone: String, authorities: Collecti
                 authority != null -> site(movedAuthority(load.text, authority, clone), "a provider authority")
                 load.text != INSTAGRAM -> continue
                 pool && !load.pooled -> site(null, "a string pool's answer, which each caller sorts on its own")
-                else -> sorter.sort(code, at, load.register).let { site(it.use?.let { clone }, it.why, it.use) }
+                else -> sorter.sort(method, code, at, load.register).let { site(it.use?.let { clone }, it.why, it.use) }
             }
         }
     }
@@ -392,7 +419,7 @@ internal fun BytecodePatchContext.planClone(clone: String, authorities: Collecti
 }
 
 /** The extension's OwnPackage.name(), which loads Instagram's package once, or null. */
-private fun BytecodePatchContext.ownPackageSite(clone: String): CloneSite? {
+private fun ownPackageSite(clone: String): CloneSite? {
     val method = classDefByOrNull(OWN_PACKAGE_CLASS)?.methods?.singleOrNull {
         it.name == "name" && it.parameterTypes.isEmpty() && it.returnType == STRING && AccessFlags.STATIC.isSet(it.accessFlags)
     } ?: return null
@@ -407,7 +434,7 @@ private fun BytecodePatchContext.ownPackageSite(clone: String): CloneSite? {
  * Writes the copy's name into every site of [plan] that moves, and into the extension's answer.
  * Each site is checked against the code first, so a refusal changes nothing.
  */
-internal fun BytecodePatchContext.applyClone(plan: ClonePlan) {
+internal fun applyClone(plan: ClonePlan) {
     val sites = plan.rewrites + listOfNotNull(plan.ownPackage)
     val targets = sites.groupBy { it.type }.flatMap { (type, inClass) ->
         val classDef = mutableClassDefBy(type)
@@ -432,7 +459,7 @@ internal fun BytecodePatchContext.applyClone(plan: ClonePlan) {
 internal const val WAITING_FOR_STRINGS = "Lcom/instagram/common/resources/downloadable/impl/WaitingForStringsActivity;"
 
 /** Keep the return launch in the waiting activity's task instead of adding NEW_TASK via an application context. */
-internal fun BytecodePatchContext.keepLanguagePackReturnInTask() {
+internal fun keepLanguagePackReturnInTask() {
     val context = "Landroid/content/Context;"
     val intent = "Landroid/content/Intent;"
     val method = mutableClassDefBy(WAITING_FOR_STRINGS).methods.singleOrNull { candidate ->

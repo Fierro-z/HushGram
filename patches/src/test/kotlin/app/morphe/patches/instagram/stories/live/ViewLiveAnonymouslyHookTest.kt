@@ -66,8 +66,8 @@ class ViewLiveAnonymouslyHookTest {
 
     @Test
     fun theTickAsksFirstAndSkipsToItsPlainReturn() {
-        val context = PatchContexts.of(listOf(heartbeat(), manager()))
-        val site = context.findViewerHeartbeat()
+        val context = PatchContexts.of(listOf(heartbeat(), role(), manager()))
+        val site = findViewerHeartbeat()
         assertEquals("the call", 1, site.call)
         assertEquals("the broadcast id, the call's fourth register", 4, site.broadcast)
         assertEquals("the free local", 0, site.register)
@@ -79,7 +79,7 @@ class ViewLiveAnonymouslyHookTest {
     @Test
     fun theHeaderHandsItsRootViewToTheButtonLast() {
         val context = PatchContexts.of(listOf(header(), header(HOST, menu = false)))
-        val site = context.findLiveHeader()
+        val site = findLiveHeader()
         assertEquals(HEADER, site.constructor.definingClass)
         assertEquals("the return", 5, site.end)
         bindLiveSeenButton(site)
@@ -102,6 +102,7 @@ class ViewLiveAnonymouslyHookTest {
     fun aMissingOrDoubledPieceFailsThePatch() {
         refuses("viewer heartbeat", listOf(manager()))
         refuses("viewer heartbeat", listOf(heartbeat(), heartbeat("Lfixture/OtherHeartbeat;"), manager()))
+        refuses("viewer heartbeat", listOf(heartbeat(), role(superclass = OBJECT), manager()), addRole = false)
         refuses("is missing", listOf(heartbeat()))
         refuses("found 0", listOf(heartbeat(), manager(calls = 0)))
         refuses("found 2", listOf(heartbeat(), manager(calls = 2)))
@@ -139,11 +140,12 @@ class ViewLiveAnonymouslyHookTest {
     }
 
     private fun builds(bundle: File, label: String) {
-        // 457 asks a Redex string pool for live_with_eligibility, so the pool comes too.
-        val classes = (FixtureDex.classesLoading(bundle, LIVE_WITH_ELIGIBILITY) +
-            FixtureDex.classes(bundle, setOf(LIVE_HEARTBEAT_MANAGER)).values).distinctBy { it.type }
+        // 457 asks a Redex string pool for live_with_eligibility, so the pool comes too. The role's enum is read for its superclass.
+        val loading = FixtureDex.classesLoading(bundle, LIVE_WITH_ELIGIBILITY)
+        val asked = loading.flatMap { it.methods }.filter { it.returnType == OBJECT && it.parameterTypes.size == 4 }.mapTo(HashSet()) { it.parameterTypes[1].toString() }
+        val classes = (loading + FixtureDex.classes(bundle, asked + LIVE_HEARTBEAT_MANAGER).values).distinctBy { it.type }
         val context = PatchContexts.of(classes)
-        val site = context.findViewerHeartbeat()
+        val site = findViewerHeartbeat()
         val original = site.tick.instructions()[site.call]
         val broadcast = when (original) {
             is FiveRegisterInstruction -> original.registerF
@@ -172,7 +174,7 @@ class ViewLiveAnonymouslyHookTest {
             }
         }
         val context = PatchContexts.of(loading)
-        val site = context.findLiveHeader()
+        val site = findLiveHeader()
         val root = site.constructor.parameterRegisterNumber(0)
         bindLiveSeenButton(site)
         assertBound(label, site.constructor.instructions(), site.end, root)
@@ -185,10 +187,10 @@ class ViewLiveAnonymouslyHookTest {
     }
 
     /** The patch refuses for the reason given, and nothing has changed. */
-    private fun refuses(reason: String, classes: List<ClassDef>) {
-        val context = PatchContexts.of(classes)
+    private fun refuses(reason: String, classes: List<ClassDef>, addRole: Boolean = true) {
+        val context = PatchContexts.of(if (addRole) classes + role() else classes)
         val before = classes.associate { it.type to it.methods.map { method -> method.instructions().map(::text) } }
-        val refusal = assertThrows(PatchException::class.java) { holdViewerHeartbeat(context.findViewerHeartbeat()) }
+        val refusal = assertThrows(PatchException::class.java) { holdViewerHeartbeat(findViewerHeartbeat()) }
         assertTrue("refused for another reason: ${refusal.message}", refusal.message.orEmpty().contains(reason))
         for (classDef in classes) {
             val after = context.mutableClassDefBy(classDef.type).methods.map { method -> method.instructions().map(::text) }
@@ -200,7 +202,7 @@ class ViewLiveAnonymouslyHookTest {
     private fun refusesHeader(reason: String, classes: List<ClassDef>) {
         val context = PatchContexts.of(classes)
         val before = classes.associate { it.type to it.methods.map { method -> method.instructions().map(::text) } }
-        val refusal = assertThrows(PatchException::class.java) { bindLiveSeenButton(context.findLiveHeader()) }
+        val refusal = assertThrows(PatchException::class.java) { bindLiveSeenButton(findLiveHeader()) }
         assertTrue("refused for another reason: ${refusal.message}", refusal.message.orEmpty().contains(reason))
         for (classDef in classes) {
             val after = context.mutableClassDefBy(classDef.type).methods.map { method -> method.instructions().map(::text) }
@@ -250,7 +252,8 @@ class ViewLiveAnonymouslyHookTest {
         const val UNIT = "Lfixture/Unit;"
         const val HEADER = "Lfixture/LiveHeader;"
         const val HOST = "Lfixture/HostHeader;"
-        val BEAT_PARAMETERS = listOf("Lfixture/Tick;", INTEGER, STRING, "Lfixture/Continuation;")
+        const val ROLE = "Lfixture/HeartbeatRole;"
+        val BEAT_PARAMETERS = listOf("Lfixture/Tick;", ROLE, STRING, "Lfixture/Continuation;")
         val FIND_VIEW = ImmutableMethodReference(VIEW, "findViewById", listOf("I"), VIEW)
 
         /**
@@ -283,6 +286,10 @@ class ViewLiveAnonymouslyHookTest {
                    code: List<ImmutableInstruction>) = ImmutableMethod(type, name,
             parameters.map { ImmutableMethodParameter(it, null, null) }, returnType, access, null, null,
             ImmutableMethodImplementation(registers, code, null, null))
+
+        /** Whether a viewer or a guest is asking: 460's enum. */
+        fun role(superclass: String = "Ljava/lang/Enum;"): ClassDef =
+            ImmutableClassDef(ROLE, AccessFlags.PUBLIC.value, superclass, null, null, null, null, emptyList())
 
         /** Shaped like the viewer's heartbeat: an instance (tick, role, broadcast id, continuation) method adding live_with_eligibility. */
         fun heartbeat(type: String = HEARTBEAT): ClassDef {

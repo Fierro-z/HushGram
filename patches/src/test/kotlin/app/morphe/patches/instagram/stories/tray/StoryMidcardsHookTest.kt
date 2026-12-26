@@ -7,11 +7,12 @@ package app.morphe.patches.instagram.stories.tray
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.FixtureDex
 import app.morphe.patches.shared.compat.AppCompatibilities
+import app.morphe.util.reachingWrites
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.BuilderOffsetInstruction
@@ -77,7 +78,7 @@ class StoryMidcardsHookTest {
     fun eachAdderAsksRightAfterItsBuild() {
         val classes = classes()
         val context = PatchContexts.of(classes)
-        val midcards = context.findStoryMidcards()
+        val midcards = findStoryMidcards()
         assertEquals(mapperRef, midcards.mapper.toString())
         assertEquals(reelInit, midcards.reel.toString())
         assertEquals(listOf(helperRef), midcards.helpers.map { it.toString() })
@@ -89,7 +90,7 @@ class StoryMidcardsHookTest {
             midcards.adders.map { "${it.type}->${it.name}" }.sorted(),
         )
 
-        context.hideStoryMidcards(midcards)
+        hideStoryMidcards(midcards)
 
         assertHooked("sync", context.mutableClassDefBy("Lfixture/SuggestedUsersAdder;").methods.single(), Opcode.RETURN, builds = 1)
         assertHooked("async", context.mutableClassDefBy("Lfixture/SuggestedUsersAsync;").methods.single(), Opcode.RETURN_OBJECT, builds = 1)
@@ -111,10 +112,10 @@ class StoryMidcardsHookTest {
     fun aHelperBuildingWithACopyOfItsTypeIsStillTheHelper() {
         val classes = classes(helperCopy = "")
         val context = PatchContexts.of(classes)
-        val midcards = context.findStoryMidcards()
+        val midcards = findStoryMidcards()
         assertEquals(listOf(helperRef), midcards.helpers.map { it.toString() })
         assertTrue(midcards.adders.map { "${it.type}->${it.name}" }.containsAll(listOf("Lfixture/Trending;->A00", "Lfixture/TrendingRange;->A00")))
-        context.hideStoryMidcards(midcards)
+        hideStoryMidcards(midcards)
         assertHooked("helper call", context.mutableClassDefBy("Lfixture/Trending;").methods.single(), Opcode.RETURN, builds = 0, helpers = listOf(helperRef), calls = 1)
         val helper = classes.single { it.type == "Lfixture/MidcardHelper;" }.methods.single().code().map { it.opcode }
         assertEquals(helper, context.mutableClassDefBy("Lfixture/MidcardHelper;").methods.single().code().map { it.opcode })
@@ -126,7 +127,7 @@ class StoryMidcardsHookTest {
             "move-object p1, v0\n" to "", ":again\n" to "const/4 v2, 0x0\nif-nez p3, :again\n",
         )
         for ((after, tail) in cases) {
-            val found = PatchContexts.of(classes(helperCopy = after, helperTail = tail)).findStoryMidcards()
+            val found = PatchContexts.of(classes(helperCopy = after, helperTail = tail)).let { _ -> findStoryMidcards() }
             assertTrue("$after$tail: ${found.helpers}", found.helpers.isEmpty())
             assertTrue("$after$tail: ${found.adders.map { it.type }}", found.adders.none { it.type.startsWith("Lfixture/Trending") })
         }
@@ -136,7 +137,7 @@ class StoryMidcardsHookTest {
     @Test
     fun theHelperCallsTypeIsItsIntegerOperand() {
         val context = PatchContexts.of(classes())
-        context.hideStoryMidcards(context.findStoryMidcards())
+        hideStoryMidcards(findStoryMidcards())
         val code = context.mutableClassDefBy("Lfixture/Trending;").methods.single().code()
         val call = code.indexOfFirst { it.referenceText() == helperRef }
         // The fixture's call is {p0, v0, p1, p2} with v0 the type; v1 holds the true it answers and v2 is unused.
@@ -148,7 +149,7 @@ class StoryMidcardsHookTest {
     @Test
     fun theBorrowedRegisterIsFree() {
         val context = PatchContexts.of(classes())
-        context.hideStoryMidcards(context.findStoryMidcards())
+        hideStoryMidcards(findStoryMidcards())
         val code = context.mutableClassDefBy("Lfixture/SuggestedUsersAdder;").methods.single().code()
         val build = code.indexOfFirst { it.referenceText() == reelInit }
         val borrowed = (code[build + 2] as OneRegisterInstruction).registerA
@@ -167,10 +168,10 @@ class StoryMidcardsHookTest {
     @Test
     fun aMidcardBuiltInlineGoesAroundTheCard() {
         val context = PatchContexts.of(classes(inline = true))
-        val midcards = context.findStoryMidcards()
+        val midcards = findStoryMidcards()
         assertEquals(listOf("$viewerSetup->A1A"), midcards.inline.map { "${it.type}->${it.name}" })
         assertEquals(5, midcards.adders.size)
-        context.hideStoryMidcards(midcards)
+        hideStoryMidcards(midcards)
 
         val method = context.mutableClassDefBy(viewerSetup).methods.single()
         assertEquals(2, assertGoesAround("inline", method))
@@ -183,6 +184,25 @@ class StoryMidcardsHookTest {
     }
 
     /**
+     * 460 loads the Instants card's type over a constant the reel setup reads on from where the card is
+     * skipped (`ReelViewerFragment.A1R` on 386614099). A yes puts that constant back before going there.
+     */
+    @Test
+    fun aConstantTheCardWritesOverIsPutBack() {
+        val context = PatchContexts.of(classes(
+            inline = true, inlineBeforeBuild = "sget-object v3, $types->A1P:$integer",
+            inlineAround = "invoke-static {v5, v3}, Lfixture/Viewer;->next(Ljava/util/List;I)V",
+        ))
+        hideStoryMidcards(findStoryMidcards())
+
+        val method = context.mutableClassDefBy(viewerSetup).methods.single()
+        assertEquals(2, assertGoesAround("inline", method))
+        val code = method.implementation!!.instructions
+        val build = code.indices.last { code[it].referenceText() == reelInit }
+        assertEquals("the constant", 3 to 3, (code[build + 6] as OneRegisterInstruction).registerA to (code[build + 6] as NarrowLiteralInstruction).narrowLiteral)
+    }
+
+    /**
      * 459's armeabi-v7a build moves the Instants card into a static of its own answering an int
      * (`ReelViewerFragment.A03`), whose branches jump to the card when it's wanted and fall through to
      * a return when it isn't. Its build asks too, and a yes goes to that return.
@@ -190,9 +210,9 @@ class StoryMidcardsHookTest {
     @Test
     fun aCardBuiltInAStaticOfItsOwnGoesToItsOtherReturn() {
         val context = PatchContexts.of(classes(instantsCard = true))
-        val midcards = context.findStoryMidcards()
+        val midcards = findStoryMidcards()
         assertEquals(listOf("$instantsHolder->A03"), midcards.inline.map { "${it.type}->${it.name}" })
-        context.hideStoryMidcards(midcards)
+        hideStoryMidcards(midcards)
 
         val method = context.mutableClassDefBy(instantsHolder).methods.single()
         assertEquals(1, assertGoesAround("instants", method))
@@ -210,7 +230,7 @@ class StoryMidcardsHookTest {
     /** 453 has a second namer holding the midcard's name; the one the reel constructor asks is taken. */
     @Test
     fun theNamerTheReelAsksIsTaken() {
-        val found = PatchContexts.of(classes(twoMappers = true)).findStoryMidcards()
+        val found = PatchContexts.of(classes(twoMappers = true)).let { _ -> findStoryMidcards() }
         assertEquals("$names->A00", "${found.mapper.definingClass}->${found.mapper.name}")
     }
 
@@ -235,7 +255,7 @@ class StoryMidcardsHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.hideStoryMidcards(context.findStoryMidcards()) }
+            val failure = assertThrows(expected, PatchException::class.java) { hideStoryMidcards(findStoryMidcards()) }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = classes.map { it.type }.distinct().flatMap { type -> context.mutableClassDefBy(type).methods }
                 .filter { method -> method.code().any { it.referenceText() == STORY_MIDCARD } }
@@ -304,8 +324,8 @@ class StoryMidcardsHookTest {
             }
             val context = PatchContexts.of(holders.values)
 
-            val midcards = context.findStoryMidcards()
-            context.hideStoryMidcards(midcards)
+            val midcards = findStoryMidcards()
+            hideStoryMidcards(midcards)
 
             assertTrue("${bundle.name}: the namer ${midcards.mapper}", midcards.mapper.definingClass in namers)
             assertTrue("${bundle.name}: the reel ${midcards.reel}", midcards.reel.definingClass in reels)
@@ -409,10 +429,24 @@ class StoryMidcardsHookTest {
             assertEquals("$what: what it's handed", free, (code[build + 3] as RegisterRangeInstruction).startRegister)
             assertEquals("$what: the answer", Opcode.MOVE_RESULT, code[build + 4].opcode)
             assertEquals("$what: the answer's register", free, (code[build + 4] as OneRegisterInstruction).registerA)
-            assertEquals("$what: the check", Opcode.IF_NEZ, code[build + 5].opcode)
             assertEquals("$what: the check's register", free, (code[build + 5] as OneRegisterInstruction).registerA)
-            val around = (code[build + 5] as BuilderOffsetInstruction).target.location.index
-            val guarded = { (code[(build - 1 downTo 0).first { code[it].opcode in branches }] as BuilderOffsetInstruction).target.location.index }
+            val guard = (build - 1 downTo 0).first { code[it].opcode in branches }
+            var jump = build + 5
+            if (code[jump].opcode == Opcode.IF_EQZ) {
+                // Constants the card's code wrote over go back first, each the one its register holds at the branch.
+                while (code[++jump].opcode == Opcode.CONST) {
+                    val register = (code[jump] as OneRegisterInstruction).registerA
+                    val load = reachingWrites(method, code, register, guard).single()
+                    assertEquals("$what: v$register", (code[load] as NarrowLiteralInstruction).narrowLiteral, (code[jump] as NarrowLiteralInstruction).narrowLiteral)
+                }
+                assertTrue("$what: puts something back", jump > build + 6)
+                assertTrue("$what: then goes around", code[jump].opcode in setOf(Opcode.GOTO, Opcode.GOTO_16, Opcode.GOTO_32))
+                assertEquals("$what: a no goes on", jump + 1, (code[build + 5] as BuilderOffsetInstruction).target.location.index)
+            } else {
+                assertEquals("$what: the check", Opcode.IF_NEZ, code[jump].opcode)
+            }
+            val around = (code[jump] as BuilderOffsetInstruction).target.location.index
+            val guarded = { (code[guard] as BuilderOffsetInstruction).target.location.index }
             // Or the return right before where that branch goes, when it jumps to the card instead.
             val returned = { code[around].opcode in returns && around + 1 == guarded() }
             assertTrue(
@@ -467,6 +501,7 @@ class StoryMidcardsHookTest {
         inline: Boolean = false,
         inlineGuard: String = "if-lt v2, v3, :next",
         inlineBeforeBuild: String = "",
+        inlineAround: String = "",
         instantsCard: Boolean = false,
         instantsExit: String = "return v1",
         instantsBeforeBuild: String = "",
@@ -627,6 +662,7 @@ class StoryMidcardsHookTest {
                 goto :done
                 :next
                 invoke-static {v5, v7}, Lfixture/Viewer;->next(Ljava/util/List;I)V
+            """ + "\n$inlineAround\n" + """
                 :done
                 return-void
             """,
@@ -674,7 +710,7 @@ class StoryMidcardsHookTest {
                 ImmutableMethodImplementation(total, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
+        mutable.addInstructions(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
         return ImmutableMethod.of(mutable)
     }
 

@@ -151,7 +151,7 @@ class TurnOffHdrBoostsHookTest {
         val instagram = "Lfixture/HdrViewer;"
         val context = PatchContexts.of(listOf(caller(instagram), recordingHelper("Lfixture/HdrRecording;")))
 
-        assertEquals(HDR_CALLS.associateWith { 1 }, context.holdBackHdrBoosts())
+        assertEquals(HDR_CALLS.associateWith { 1 }, holdBackHdrBoosts())
 
         val code = context.mutableClassDefBy(instagram).methods.single().instructions()
         assertEquals(Opcode.INVOKE_STATIC, code[0].opcode)
@@ -209,7 +209,7 @@ class TurnOffHdrBoostsHookTest {
     fun theExtensionsOwnCallsStay() {
         val context = PatchContexts.of(listOf(caller("Lfixture/HdrViewer;"), caller(HDR_BOOST), recordingHelper("Lfixture/HdrRecording;")))
 
-        context.holdBackHdrBoosts()
+        holdBackHdrBoosts()
 
         val kept = context.mutableClassDefBy(HDR_BOOST).methods.single().instructions()
         assertEquals(HDR_CALLS, kept.mapNotNull { it.hdrCall() })
@@ -224,8 +224,8 @@ class TurnOffHdrBoostsHookTest {
         val helper = "Lfixture/HdrRecording;"
         val context = PatchContexts.of(listOf(caller("Lfixture/HdrViewer;"), recordingHelper(helper)))
 
-        assertEquals(setOf(helper), context.recordingHelpers())
-        context.holdBackHdrBoosts()
+        assertEquals(setOf(helper), recordingHelpers())
+        holdBackHdrBoosts()
 
         val check = context.mutableClassDefBy(helper).methods.single { it.name == "check" }.instructions()
         assertEquals(screenChecks, check.mapNotNull { it.hdrCall() })
@@ -242,8 +242,8 @@ class TurnOffHdrBoostsHookTest {
         val instagram = "Lfixture/HdrViewer;"
         val context = PatchContexts.of(listOf(caller(instagram)))
 
-        assertEquals(emptySet<String>(), context.recordingHelpers())
-        val sent = context.holdBackHdrBoosts()
+        assertEquals(emptySet<String>(), recordingHelpers())
+        val sent = holdBackHdrBoosts()
 
         assertEquals(HDR_CALLS.associateWith { if (it.screenCheck) 0 else 1 }, sent)
         val code = context.mutableClassDefBy(instagram).methods.single().instructions()
@@ -271,7 +271,7 @@ class TurnOffHdrBoostsHookTest {
             ),
         )
         val context = PatchContexts.of(listOf(colorOnly))
-        assertThrows(PatchException::class.java) { context.holdBackHdrBoosts() }
+        assertThrows(PatchException::class.java) { holdBackHdrBoosts() }
         assertEquals("changed before failing", colorMode, context.mutableClassDefBy(type).methods.single().instructions()[0].hdrCall())
     }
 
@@ -300,7 +300,8 @@ class TurnOffHdrBoostsHookTest {
      * capabilities from ten and of its mode from five, and whether it reports an HDR/SDR ratio from
      * nine, the reel super white gate among them (#85). 457 had two window methods asking for
      * headroom, six setting a color mode, eight reading the ratio and eight asking whether it's
-     * there. One class holds the HDR recording helper's marker, and three of its methods
+     * there. 460 has a ninth color mode and a tenth ratio check, both in onResume of the share page's
+     * cover preview (LX/0GW9 on arm64, metadata_thumbnail_preview). One class holds the HDR recording helper's marker, and three of its methods
      * check the screen: those six checks stay, and every other call goes to its stand-in on the same
      * registers, with the instruction count unchanged, and none is left.
      */
@@ -340,8 +341,8 @@ class TurnOffHdrBoostsHookTest {
         assertEquals(
             "$label: methods making each call",
             mapOf(
-                surface to 1, transaction to 1, windowHeadroom to 4, colorMode to 8, extendedRange to 3, screenRatio to 11,
-                dataSpace to 3, isHdr to 4, hdrTypes to 10, modeHdrTypes to 5, ratioAvailable to 9,
+                surface to 1, transaction to 1, windowHeadroom to 4, colorMode to 9, extendedRange to 3, screenRatio to 11,
+                dataSpace to 3, isHdr to 4, hdrTypes to 10, modeHdrTypes to 5, ratioAvailable to 10,
             ),
             byCall,
         )
@@ -357,8 +358,8 @@ class TurnOffHdrBoostsHookTest {
         )
 
         val context = PatchContexts.of(callers)
-        assertEquals("$label: the helper the patch finds", helpers.toSet(), context.recordingHelpers())
-        val sent = context.holdBackHdrBoosts()
+        assertEquals("$label: the helper the patch finds", helpers.toSet(), recordingHelpers())
+        val sent = holdBackHdrBoosts()
 
         var calls = 0
         var kept = 0

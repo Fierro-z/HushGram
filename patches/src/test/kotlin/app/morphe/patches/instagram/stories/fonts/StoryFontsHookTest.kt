@@ -7,7 +7,7 @@ package app.morphe.patches.instagram.stories.fonts
 import app.morphe.ExtensionDex
 import app.morphe.Fixtures
 import app.morphe.PatchContexts
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
@@ -107,7 +107,7 @@ class StoryFontsHookTest {
         val originalBoundary = context.method("$controller->rows()V").code().map { it.opcode to it.referenceText() }
         val originalPredicate = context.method(premiumCheck).code().map { it.opcode to it.referenceText() }
 
-        context.addStoryFonts()
+        addStoryFonts()
 
         val stub = context.mutableClassDefBy(STORY_FONTS).methods.single { it.name == IMPORTED_FONT }.code()
         assertEquals(listOf(named, copy), stub.mapNotNull { it.call()?.toString() })
@@ -188,7 +188,7 @@ class StoryFontsHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.addStoryFonts() }
+            val failure = assertThrows(expected, PatchException::class.java) { addStoryFonts() }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = classes.map { it.type }.distinct().filter { it != STORY_FONTS }.flatMap { type -> context.mutableClassDefBy(type).methods }
                 .filter { method -> method.code().any { it.referenceText() in setOf(FORMATS, ROW, EMOJI_APPLIED, EMOJI_DRAWING) } }
@@ -229,11 +229,11 @@ class StoryFontsHookTest {
     @Test
     fun theStickerHooksGoIn() {
         val context = PatchContexts.of(stickerClasses())
-        val found = context.findStickerFonts()
+        val found = findStickerFonts()
         assertEquals(2, found.texts.size)
         assertEquals(1, found.faces.size)
 
-        context.addStickerFonts(found)
+        addStickerFonts(found)
 
         val mention = context.method(mentionMaker).code()
         assertEquals(styler, mention[4].referenceText())
@@ -279,7 +279,7 @@ class StoryFontsHookTest {
         )
         for ((classes, expected) in cases) {
             val context = PatchContexts.of(classes)
-            val failure = assertThrows(expected, PatchException::class.java) { context.addStickerFonts(context.findStickerFonts()) }
+            val failure = assertThrows(expected, PatchException::class.java) { addStickerFonts(findStickerFonts()) }
             assertTrue("$expected: ${failure.message}", failure.message!!.contains(expected))
             val written = classes.map { it.type }.distinct().filter { it != STORY_FONTS }.flatMap { type -> context.mutableClassDefBy(type).methods }
                 .filter { method -> method.code().any { it.referenceText() in setOf(STICKER_TEXT, STICKER_FACE) } }
@@ -317,8 +317,8 @@ class StoryFontsHookTest {
         val classes = FixtureDex.withStringPools(bundle, (holders + drawables).distinctBy { it.type })
         val context = PatchContexts.of(classes + ExtensionDex.classDef(STORY_FONTS))
 
-        val found = context.findStickerFonts()
-        context.addStickerFonts(found)
+        val found = findStickerFonts()
+        addStickerFonts(found)
 
         val redex = Regex("LX/[^;]+;")
         val hooked = (found.texts + found.faces).map { it.method.toString() }.distinct().associate { reference ->
@@ -343,15 +343,14 @@ class StoryFontsHookTest {
         }
         val session = "Lcom/instagram/common/session/UserSession;"
         val context0 = "Landroid/content/Context;"
-        // The build's User: com.instagram.user.model.User up to 457, LX/05lX; on 458.
-        val user = FixtureDex.models(bundle).user
         assertEquals(label, mapOf(
             "stickerText in ($context0${session}LX/*;)LX/*;" to 4,
             "stickerText in ($context0${session}LX/*;$string)LX/*;" to 2,
             // 459's hashtag maker takes one more switch, which it hands its builder (LX/0uqP;->A01 on 386513489).
             "stickerText in ($context0$session$string${string}FIZ)LX/*;" to 6,
             "stickerFace in <init>($context0${session}LX/*;[IIIII)V" to 1,
-            "stickerFace in <init>(${context0}${user}Ljava/lang/Integer;$string${string}I)V".replace(redex, "LX/*;") to 2,
+            // 460's newer mention style takes a real enum where 459 had an Integer, before the User on 386614099 (0Gou.<init>).
+            "stickerFace in <init>(${context0}LX/*;LX/*;$string${string}I)V" to 2,
         ), hooked)
 
         val faced = found.faces.map { it.method.toString() }.distinct()
@@ -360,7 +359,7 @@ class StoryFontsHookTest {
         val sweep = "Landroid/graphics/SweepGradient;-><init>(FF[I[F)V"
         val rules = listOf(
             Regex(Regex.escape("$context0$session") + "LX/[^;]+;" + Regex.escape("[IIIII")) to listOf(setTypeface, xfermode, locale),
-            Regex(Regex.escape("${context0}${user}Ljava/lang/Integer;$string${string}I")) to listOf(setTypeface, sweep),
+            Regex(Regex.escape(context0) + "LX/[^;]+;LX/[^;]+;" + Regex.escape("$string${string}I")) to listOf(setTypeface, sweep),
         )
         for ((shape, holding) in rules) {
             val type = holding[1].substringBefore("->")
@@ -402,11 +401,11 @@ class StoryFontsHookTest {
         val classes = FixtureDex.withStringPools(bundle, (holders + first + drawables + family).distinctBy { it.type })
         val context = PatchContexts.of(classes + ExtensionDex.classDef(STORY_FONTS))
 
-        val found = context.findStoryFontTargets()
+        val found = findStoryFontTargets()
         val kept = found.mask.inv() and (Integer.highestOneBit(found.mask) * 2 - 1)
         assertEquals("$label: the import's copy changes one field: ${found.mask}", 1, Integer.bitCount(kept))
 
-        context.addStoryFonts()
+        addStoryFonts()
 
         val stub = context.mutableClassDefBy(STORY_FONTS).methods.single { it.name == IMPORTED_FONT }.code()
         assertEquals("$label: the stub", listOf(found.named.toString(), found.copy.toString()), stub.mapNotNull { it.call()?.toString() })
@@ -786,7 +785,7 @@ class StoryFontsHookTest {
                 ImmutableMethodImplementation(total, emptyList(), null, null),
             ),
         )
-        mutable.addInstructionsWithLabels(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
+        mutable.addInstructions(0, body.lines().filter { it.isNotBlank() }.joinToString("\n") { it.trim() })
         return ImmutableMethod.of(mutable)
     }
 

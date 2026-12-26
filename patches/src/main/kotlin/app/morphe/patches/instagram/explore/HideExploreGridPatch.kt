@@ -5,13 +5,19 @@
 package app.morphe.patches.instagram.explore
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.classDefBy
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patches.instagram.misc.extension.EXTENSION_PACKAGE
+import app.morphe.patches.instagram.misc.extension.IS_LOADING
+import app.morphe.patches.instagram.misc.extension.LOAD_MORE_BUTTON
+import app.morphe.patches.instagram.misc.extension.SET_VIEW_TYPE
 import app.morphe.patches.instagram.misc.extension.classesHolding
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
 import app.morphe.patches.instagram.misc.extension.enableStatus
+import app.morphe.patches.instagram.misc.extension.firstQuestionOf
 import app.morphe.patches.instagram.misc.extension.instagramExtensionPatch
 import app.morphe.patches.instagram.misc.extension.loadsString
 import app.morphe.patches.instagram.misc.extension.requireStatusMethod
@@ -42,8 +48,6 @@ internal const val TRACK_STATE = "$EXTENSION_PACKAGE/explore/ExploreGrid;->track
 internal const val LOAD_MORE_ROW = "$EXTENSION_PACKAGE/explore/ExploreGrid;->loadMoreRow(Ljava/lang/Object;I)I"
 
 /** The load more row's view and the method that picks what it draws, both kept names. */
-internal const val LOAD_MORE_BUTTON = "Lcom/instagram/ui/widget/loadmore/LoadMoreButton;"
-internal const val SET_VIEW_TYPE = "setViewType"
 
 /** A log tag one of the Explore fragment's own methods holds. */
 internal const val EXPLORE_FRAGMENT_TAG = "ExploreFragment.setupAutoplay"
@@ -75,7 +79,7 @@ private val FIELD_WRITES = setOf(
  * on a build whose bar has moved. Everything is found before anything is written.
  */
 @Suppress("unused")
-val hideExploreGridPatch = bytecodePatch(
+val hideExploreGridPatch = patch(
     name = "Hide the Explore grid",
     description = "Empties the grid of posts and reels on the Search tab. Search, recent searches and results " +
         "stay. Two more switches hide the suggested accounts that show when you tap the search bar and the You " +
@@ -139,7 +143,7 @@ internal class ExploreParser(
  * pool [SECTIONS] and the other builds load it themselves. Fails when there isn't exactly one such
  * parser, or it reads them some other way, since that's an update this patch hasn't seen.
  */
-internal fun BytecodePatchContext.findExploreParser(): ExploreParser {
+internal fun findExploreParser(): ExploreParser {
     val found = mutableListOf<Pair<String, Method>>()
     classesLoadingString(PAGING_TOKEN).forEach { classDef ->
         classDef.methods.forEach { method ->
@@ -229,7 +233,7 @@ internal fun BytecodePatchContext.findExploreParser(): ExploreParser {
  * empty page would show a load more row, which [hideLoadMoreRow] hides. The hook sits on the
  * return's own label, since the parser's loop branches straight to it.
  */
-internal fun BytecodePatchContext.emptyExplorePages(parser: ExploreParser) {
+internal fun emptyExplorePages(parser: ExploreParser) {
     val method = mutableClassDefBy(parser.type).methods.single {
         it.name == "unsafeParseFromJson" && it.parameterTypes.map(CharSequence::toString) == parser.parameters
     }
@@ -263,7 +267,7 @@ internal fun BytecodePatchContext.emptyExplorePages(parser: ExploreParser) {
  */
 internal class LoadMoreRow(val state: String, val check: MethodReference)
 
-internal fun BytecodePatchContext.findLoadMoreRow(): LoadMoreRow {
+internal fun findLoadMoreRow(): LoadMoreRow {
     val setViewType = classDefByOrNull(LOAD_MORE_BUTTON)?.methods?.singleOrNull {
         it.name == SET_VIEW_TYPE && it.parameterTypes.size == 2
     } ?: refuse("$LOAD_MORE_BUTTON has no two-argument $SET_VIEW_TYPE")
@@ -271,20 +275,25 @@ internal fun BytecodePatchContext.findLoadMoreRow(): LoadMoreRow {
     val pickers = setViewType.implementation!!.instructions.filter { it.opcode == Opcode.INVOKE_STATIC }
         .map { (it as ReferenceInstruction).reference as MethodReference }
         .filter { it.returnType == "Ljava/lang/Integer;" && it.parameterTypes.map(CharSequence::toString) == listOf(state) }
-    val picker = pickers.singleOrNull()?.definingClass
+    val picks = pickers.singleOrNull()
         ?: refuse("$SET_VIEW_TYPE picks its state through ${pickers.size} statics, expected one")
+    val picker = picks.definingClass
     val checks = classDefBy(picker).methods.filter {
         AccessFlags.STATIC.isSet(it.accessFlags) && it.returnType == "Z" && it.parameterTypes.map(CharSequence::toString) == listOf(state)
     }
     val check = checks.singleOrNull() ?: refuse("$picker has ${checks.size} boolean statics taking $state, expected one")
     val asks = check.implementation!!.instructions.filter { it.opcode == Opcode.INVOKE_INTERFACE }
         .map { ((it as ReferenceInstruction).reference as MethodReference).name }
-    if ("isLoading" !in asks) refuse("$picker->${check.name} doesn't ask isLoading")
+    // 460's 32-bit builds rename isLoading, the question the picker asks first ([loadingQuestion]).
+    val first = classDefBy(picker).methods.singleOrNull {
+        it.name == picks.name && it.returnType == picks.returnType && it.parameterTypes.map(CharSequence::toString) == listOf(state)
+    }?.firstQuestionOf(state)
+    if (IS_LOADING !in asks && first !in asks) refuse("$picker->${check.name} doesn't ask isLoading")
     return LoadMoreRow(state, ImmutableMethodReference(picker, check.name, check.parameterTypes, check.returnType))
 }
 
 /** The Explore fragment: the one class with a method holding [EXPLORE_FRAGMENT_TAG]. */
-internal fun BytecodePatchContext.findExploreFragment(): String {
+internal fun findExploreFragment(): String {
     val found = mutableSetOf<String>()
     classesHolding(EXPLORE_FRAGMENT_TAG).forEach { classDef ->
         if (classDef.methods.any { EXPLORE_FRAGMENT_TAG in it.strings() }) found += classDef.type
@@ -300,7 +309,7 @@ internal fun BytecodePatchContext.findExploreFragment(): String {
  */
 internal class ExploreAdapter(val fragment: String, val method: String, val parameters: List<String>, val built: Int, val type: String)
 
-internal fun BytecodePatchContext.findExploreAdapter(fragment: String, row: LoadMoreRow): ExploreAdapter {
+internal fun findExploreAdapter(fragment: String, row: LoadMoreRow): ExploreAdapter {
     fun asks(type: String) = classDefByOrNull(type)?.methods?.any { method ->
         method.implementation?.instructions?.any { it.calls(row.check) } == true
     } == true
@@ -325,7 +334,7 @@ internal fun BytecodePatchContext.findExploreAdapter(fragment: String, row: Load
  * The row stays in the adapter: an Explore grid with nothing in it at all shows Instagram's loading
  * placeholder for good, and so does telling Explore there's no next page.
  */
-internal fun BytecodePatchContext.hideLoadMoreRow(row: LoadMoreRow, adapter: ExploreAdapter) {
+internal fun hideLoadMoreRow(row: LoadMoreRow, adapter: ExploreAdapter) {
     val fragmentMethod = mutableClassDefBy(adapter.fragment).methods.single {
         it.name == adapter.method && it.parameterTypes.map(CharSequence::toString) == adapter.parameters
     }

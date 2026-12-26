@@ -7,8 +7,9 @@ package app.morphe.patches.instagram.misc.theme
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.getInstruction
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.PatchException
+import app.morphe.patcher.patch.classDefByOrNull
+import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patches.instagram.misc.extension.classesLoading
 import app.morphe.patches.instagram.misc.extension.classesLoadingString
@@ -73,12 +74,12 @@ internal class ActionBarIcons(val filters: List<Pair<MutableMethod, Int>>, val t
  * Finds [ActionBarIcons] in the one class loading [ACTION_BAR_MESSAGE]: each call to a static
  * `(int)ColorFilter` that makes a PorterDuffColorFilter in SRC_ATOP mode, the one the bar lays on its
  * back arrow and buttons with Instagram's text and icon color, and each ImageView.setColorFilter(int).
- * Answers null with a warning when there isn't one such class or it makes no icon's color, so the top
+ * Answers null with a note when there isn't one such class or it makes no icon's color, so the top
  * bars keep Instagram's colors. Refuses when the extension lacks a hook.
  */
-internal fun BytecodePatchContext.findActionBarIcons(): ActionBarIcons? {
+internal fun findActionBarIcons(): ActionBarIcons? {
     fun skip(why: String): ActionBarIcons? {
-        patchLog.warning("$PATCH: $why, so the icons on a screen's top bar keep Instagram's colors")
+        patchLog.info("$PATCH: $why, so the icons on a screen's top bar keep Instagram's colors")
         return null
     }
     val bars = classesLoadingString(ACTION_BAR_MESSAGE).distinctBy { it.type }
@@ -115,7 +116,7 @@ internal fun BytecodePatchContext.findActionBarIcons(): ActionBarIcons? {
  * ImageView.setColorFilter(int) a call to the extension's with the view and the color, which lays its
  * answer on that view. The registers stay as they were.
  */
-internal fun BytecodePatchContext.tintActionBarIcons() {
+internal fun tintActionBarIcons() {
     val found = findActionBarIcons() ?: return
     for ((method, at) in found.filters) method.callBarIconFilter(at)
     for ((method, at) in found.tints) {
@@ -140,13 +141,13 @@ private fun MutableMethod.callBarIconFilter(at: Int) {
  * and `->A05` on 386314286): in the one class [chatHeaderClasses] answers, each call to a static
  * `(int)ColorFilter` making a PorterDuffColorFilter in SRC_ATOP mode whose filter goes straight to
  * ImageView.setColorFilter(ColorFilter). The header colors them with the icon colors of the chat's theme,
- * white or black for the default one, which no icon style reaches. Answers null with a warning when
+ * white or black for the default one, which no icon style reaches. Answers null with a note when
  * there isn't one such class or it lays no such filter, so the header keeps Instagram's colors. Refuses
  * when the extension lacks [BAR_ICON_FILTER].
  */
-internal fun BytecodePatchContext.findChatHeaderIcons(): List<Pair<MutableMethod, Int>>? {
+internal fun findChatHeaderIcons(): List<Pair<MutableMethod, Int>>? {
     fun skip(why: String): List<Pair<MutableMethod, Int>>? {
-        patchLog.warning("$PATCH: $why, so the icons on a chat's header keep Instagram's colors")
+        patchLog.info("$PATCH: $why, so the icons on a chat's header keep Instagram's colors")
         return null
     }
     val headers = chatHeaderClasses()
@@ -180,7 +181,7 @@ private fun List<Instruction>.filtersImageView(at: Int): Boolean {
  * place of each call making their filter, as [tintActionBarIcons] does a screen's top bar's, so with
  * Icons in the accent color on they take the picked color too (#187). The registers stay as they were.
  */
-internal fun BytecodePatchContext.tintChatHeaderIcons() {
+internal fun tintChatHeaderIcons() {
     for ((method, at) in findChatHeaderIcons() ?: return) method.callBarIconFilter(at)
 }
 
@@ -194,12 +195,12 @@ private val COLOR_SETTERS = listOf("setNormalColor", "setActiveColor")
  * Finds [TAB_ICON_VIEW]'s setNormalColor(int) and setActiveColor(int). A chat's composer hands its
  * voice, gallery, sticker and + buttons the icon colors of the chat's theme through them (`LX/08Mo;->A00`
  * on 386314286 for the default composer), white or black for the default theme, which no icon style
- * reaches. Answers null with a warning when either is missing, so those buttons keep Instagram's colors.
+ * reaches. Answers null with a note when either is missing, so those buttons keep Instagram's colors.
  * Refuses when the extension lacks [COMPOSER_ICON].
  */
-internal fun BytecodePatchContext.findComposerIconSetters(): List<MutableMethod>? {
+internal fun findComposerIconSetters(): List<MutableMethod>? {
     fun skip(why: String): List<MutableMethod>? {
-        patchLog.warning("$PATCH: $why, so a chat composer's buttons keep Instagram's colors")
+        patchLog.info("$PATCH: $why, so a chat composer's buttons keep Instagram's colors")
         return null
     }
     val view = classDefByOrNull(TAB_ICON_VIEW) ?: return skip("no $TAB_ICON_VIEW")
@@ -220,7 +221,7 @@ internal fun BytecodePatchContext.findComposerIconSetters(): List<MutableMethod>
  * composer's voice, gallery, sticker and + buttons take the picked color (#187). The extension answers
  * every other view's color as it came. The range form takes any registers.
  */
-internal fun BytecodePatchContext.tintComposerIcons() {
+internal fun tintComposerIcons() {
     for (setter in findComposerIconSetters() ?: return) {
         setter.addInstructions(0, "invoke-static/range { p0 .. p1 }, $COMPOSER_ICON\nmove-result p1")
     }
@@ -231,13 +232,13 @@ internal class ProfileTabColors(val method: MutableMethod, val reads: List<Int>)
 
 /**
  * Finds [PROFILE_TAB]'s setActiveColor(int) and each Context.getColor(int) in it with its answer
- * taken right after, the gray of a tab you aren't on. Answers null with a warning when there's no such
+ * taken right after, the gray of a tab you aren't on. Answers null with a note when there's no such
  * class or method, so the profile's tabs keep Instagram's colors. Refuses when the extension lacks
  * [BAR_ICONS].
  */
-internal fun BytecodePatchContext.findProfileTabColors(): ProfileTabColors? {
+internal fun findProfileTabColors(): ProfileTabColors? {
     fun skip(why: String): ProfileTabColors? {
-        patchLog.warning("$PATCH: $why, so a profile's tabs keep Instagram's colors")
+        patchLog.info("$PATCH: $why, so a profile's tabs keep Instagram's colors")
         return null
     }
     val tab = classDefByOrNull(PROFILE_TAB) ?: return skip("no $PROFILE_TAB")
@@ -260,7 +261,7 @@ internal fun BytecodePatchContext.findProfileTabColors(): ProfileTabColors? {
  * Reels, Reposts and Tagged take the picked color whether you're on them or not (#187). The range form
  * takes any register.
  */
-internal fun BytecodePatchContext.tintProfileTabs() {
+internal fun tintProfileTabs() {
     val found = findProfileTabColors() ?: return
     val method = found.method
     for (at in found.reads.sortedDescending()) {
@@ -276,13 +277,13 @@ internal class SearchSavedStore(val method: MutableMethod, val at: Int, val view
 
 /**
  * Finds the one store of an image view into a field of [EXPLORE_ACTION_BAR] after the one method
- * loading [EXPLORE_SAVED_STUB] loads it: the bookmark it just inflated. Answers null with a warning
+ * loading [EXPLORE_SAVED_STUB] loads it: the bookmark it just inflated. Answers null with a note
  * when there isn't one such method or store, so the bookmark keeps Instagram's color. Refuses when the
  * extension lacks [SEARCH_SAVED].
  */
-internal fun BytecodePatchContext.findSearchSavedStore(): SearchSavedStore? {
+internal fun findSearchSavedStore(): SearchSavedStore? {
     fun skip(why: String): SearchSavedStore? {
-        patchLog.warning("$PATCH: $why, so the Search tab's Saved bookmark keeps Instagram's color")
+        patchLog.info("$PATCH: $why, so the Search tab's Saved bookmark keeps Instagram's color")
         return null
     }
     val bar = classDefByOrNull(EXPLORE_ACTION_BAR) ?: return skip("no $EXPLORE_ACTION_BAR")
@@ -308,7 +309,7 @@ internal fun BytecodePatchContext.findSearchSavedStore(): SearchSavedStore? {
  * the picked icon color over it with Icons in the accent color on (#187). The range form takes any
  * register.
  */
-internal fun BytecodePatchContext.tintSearchSaved() {
+internal fun tintSearchSaved() {
     val found = findSearchSavedStore() ?: return
     found.method.addInstructions(found.at + 1, "invoke-static/range { v${found.view} .. v${found.view} }, $SEARCH_SAVED")
 }
@@ -329,12 +330,12 @@ internal class TaggedTabColors(val method: MutableMethod, val at: Int, val first
  * ColorStateList, in its range form, whose answer goes straight to ImageView.setImageTintList. Its
  * first int is the gray the theme holds for a tab you aren't on and the second the color of the one
  * you are. Tagged is made there rather than as a [PROFILE_TAB], so [tintProfileTabs] never reached it
- * (#187). Answers null with a warning when there isn't one such call. Refuses when the extension lacks
+ * (#187). Answers null with a note when there isn't one such call. Refuses when the extension lacks
  * [BAR_ICONS].
  */
-internal fun BytecodePatchContext.findTaggedTabColors(): TaggedTabColors? {
+internal fun findTaggedTabColors(): TaggedTabColors? {
     fun skip(why: String): TaggedTabColors? {
-        patchLog.warning("$PATCH: $why, so a profile's Tagged tab keeps Instagram's gray")
+        patchLog.info("$PATCH: $why, so a profile's Tagged tab keeps Instagram's gray")
         return null
     }
     val makers = classesLoadingString(TOASTING_BADGE_CAST).distinctBy { it.type }.flatMap { it.methods }.filter { method ->
@@ -365,7 +366,7 @@ private fun List<Instruction>.makesTabTint(at: Int): Boolean {
  * call making it, at that call's own label, the gray of a tab you aren't on and the color of the one
  * you are, so with Icons in the accent color on Tagged takes the picked color like the other tabs (#187).
  */
-internal fun BytecodePatchContext.tintTaggedTab() {
+internal fun tintTaggedTab() {
     val found = findTaggedTabColors() ?: return
     val (gray, color) = found.first to found.first + 1
     found.method.addInstructionsAtControlFlowLabel(
@@ -389,47 +390,53 @@ internal const val DEFAULT_ICON = "$ACCENT_THEME->defaultIcon(J)J"
 internal const val SEARCH_ICON = "$ACCENT_THEME->searchIcon(J)J"
 
 /**
- * Instagram 459's attr/inlineSearchBarSearchIconResource, the search icon a search bar's theme names, the same in
- * all three of its builds (aapt2; 0x7f0408f8 on 458, 0x7f04091a on 457).
+ * Instagram 460's attr/inlineSearchBarSearchIconResource, the search icon a search bar's theme names, the same in
+ * all three of its builds (aapt2; 0x7f0408f9 on 459, 0x7f0408f8 on 458, 0x7f04091a on 457).
  */
-internal const val INLINE_SEARCH_ICON = 0x7f0408f9
+internal const val INLINE_SEARCH_ICON = 0x7f0408eb
 
 /**
- * Instagram 459's search outline icon, a search bar's own: SearchEditText and SearchController load it
+ * Instagram 460's search outline icon, a search bar's own: SearchEditText and SearchController load it
  * too. It's drawable/instagram_search_gen_ai_outline_16, a name only the density split's table carries
- * (aapt2 on 386513489's split_config.xxhdpi.apk; base.apk names neither it nor the ids beside it);
- * 0x7f0813ee on 458, 0x7f0812f2 on 457.
+ * (aapt2 on each build's split_config.xxhdpi.apk; base.apk names neither it nor the ids beside it);
+ * 0x7f0813f0 on 459, 0x7f0813ee on 458, 0x7f0812f2 on 457.
  */
-internal const val SEARCH_OUTLINE_ICON = 0x7f0813f0
+internal const val SEARCH_OUTLINE_ICON = 0x7f081451
 
 /**
  * Where Compose search bars draw their search icon, your messages' among them (`LX/0O2s;->A07` and its
  * twin `LX/0BUR;->A07` on 386314286): [named], each call of the icon wrapper that draws the bar's own
  * icon in the default color, [given], each call drawing the theme's icon in the color in the two
- * registers before the call's last, and in [wrapper], the icon wrapper (`LX/0833;->A1O`), the read of
- * that default color at [read].
+ * registers before the call's last, and in [wrappers], each icon wrapper (`LX/0833;->A1O`) with the
+ * read of that default color.
+ *
+ * 460 inlines the wrapper in some builds and outlines it in others, so either icon can come either
+ * way: 386614099 hands both a color (03y4.A0G), 386614098 draws both through a wrapper (0Z66.A1S the
+ * bar's own, 0Z59.A1F the theme's), and 386614100 draws them as 459 did.
  */
 internal class SearchBarIcons(
     val named: List<Pair<MutableMethod, Int>>,
     val given: List<Pair<MutableMethod, Int>>,
-    val wrapper: MutableMethod,
-    val read: Int,
+    val wrappers: List<Pair<MutableMethod, Int>>,
 )
+
+/** One icon [bar] draws at its call [at], in a color [given] it or in the wrapper's default one. */
+private class IconDraw(val bar: Method, val at: Int, val given: Boolean)
 
 /**
  * Finds [SearchBarIcons]: the static void methods loading both [INLINE_SEARCH_ICON] and
- * [SEARCH_OUTLINE_ICON], in each the first call after the outline's load of a static
- * (composer, modifier, painter, String) void icon wrapper, and the first call after the theme icon's
- * load of a static (composer, modifier, painter, String, long) void with the color taken right before
+ * [SEARCH_OUTLINE_ICON], in each the first call after either icon's load of a static
+ * (composer, modifier, painter, String) void icon wrapper, or of a static
+ * (composer, modifier, painter, String, long) void with the color taken right before
  * it. The bars read their gray from Compose's own palette, which no theme reaches, so with Icons in the
- * accent color on your messages' search icon stayed gray (#187). The wrapper is the same for every bar
- * and reads the default color once, a long field of the palette it's handed. Answers null with a
- * warning when a bar draws either icon another way or the wrapper reads its color another way. Refuses
+ * accent color on your messages' search icon stayed gray (#187). Each wrapper
+ * reads the default color once, a long field of the palette it's handed. Answers null with a
+ * note when a bar draws either icon another way or a wrapper reads its color another way. Refuses
  * when the extension lacks a hook.
  */
-internal fun BytecodePatchContext.findSearchBarIcons(): SearchBarIcons? {
+internal fun findSearchBarIcons(): SearchBarIcons? {
     fun skip(why: String): SearchBarIcons? {
-        patchLog.warning("$PATCH: $why, so a search bar's search icon keeps Instagram's gray")
+        patchLog.info("$PATCH: $why, so a search bar's search icon keeps Instagram's gray")
         return null
     }
     val bars = classesLoading(INLINE_SEARCH_ICON.toLong()).distinctBy { it.type }.flatMap { it.methods }.filter { method ->
@@ -437,28 +444,30 @@ internal fun BytecodePatchContext.findSearchBarIcons(): SearchBarIcons? {
             method.code().let { code -> code.any { it.loads(INLINE_SEARCH_ICON) } && code.any { it.loads(SEARCH_OUTLINE_ICON) } }
     }
     if (bars.isEmpty()) return skip("no search bar loads both search icons")
-    val sites = bars.map { bar ->
+    val draws = bars.flatMap { bar ->
         val code = bar.code()
-        val named = code.firstCallAfter(code.indexOfFirst { it.loads(SEARCH_OUTLINE_ICON) }) { at -> code.drawsDefaultIcon(at) }
-        val given = code.firstCallAfter(code.indexOfFirst { it.loads(INLINE_SEARCH_ICON) }) { at -> code.drawsGivenIcon(at) }
-        if (named < 0 || given < 0) return skip("${bar.definingClass}->${bar.name} draws a search icon another way")
-        Triple(bar, named, given)
+        val icons = listOf(SEARCH_OUTLINE_ICON, INLINE_SEARCH_ICON).map { icon ->
+            code.firstCallAfter(code.indexOfFirst { it.loads(icon) }) { at -> code.drawsDefaultIcon(at) || code.drawsGivenIcon(at) }
+        }
+        if (icons.any { it < 0 } || icons[0] == icons[1]) return skip("${bar.definingClass}->${bar.name} draws a search icon another way")
+        icons.map { at -> IconDraw(bar, at, given = code.drawsGivenIcon(at)) }
     }
-    val wrappers = sites.map { (bar, named, _) -> bar.code()[named].called()!! }.distinctBy { "${it.definingClass}->${it.name}" }
-    val wrapperCall = wrappers.singleOrNull() ?: return skip("the bars draw their own icon with ${wrappers.size} wrappers, not one")
-    val wrapper = classDefByOrNull(wrapperCall.definingClass)?.methods?.singleOrNull { it.name == wrapperCall.name && it.sameShape(wrapperCall) }
-        ?: return skip("no ${wrapperCall.definingClass}->${wrapperCall.name}")
-    val read = wrapper.code().defaultColorRead() ?: return skip("${wrapper.definingClass}->${wrapper.name} reads its color another way")
-    if (read + 1 in wrapper.jumpTargets()) return skip("${wrapper.definingClass}->${wrapper.name} jumps to right after reading its color")
+    val (given, named) = draws.partition { it.given }
+    val wrappers = named.map { it.bar.code()[it.at].called()!! }.distinctBy { "${it.definingClass}->${it.name}" }.map { call ->
+        val wrapper = classDefByOrNull(call.definingClass)?.methods?.singleOrNull { it.name == call.name && it.sameShape(call) }
+            ?: return skip("no ${call.definingClass}->${call.name}")
+        val read = wrapper.code().defaultColorRead() ?: return skip("${wrapper.definingClass}->${wrapper.name} reads its color another way")
+        if (read + 1 in wrapper.jumpTargets()) return skip("${wrapper.definingClass}->${wrapper.name} jumps to right after reading its color")
+        wrapper to read
+    }
     requireHook(SEARCH_ICON_NEXT)
     requireHook(DEFAULT_ICON)
     requireHook(SEARCH_ICON)
     fun mutable(method: Method) = mutableClassDefBy(method.definingClass).methods.single { it.name == method.name && it.sameShape(method) }
     return SearchBarIcons(
-        sites.map { (bar, named, _) -> mutable(bar) to named },
-        sites.map { (bar, _, given) -> mutable(bar) to given },
-        mutable(wrapper),
-        read,
+        named.map { mutable(it.bar) to it.at },
+        given.map { mutable(it.bar) to it.at },
+        wrappers.map { (wrapper, read) -> mutable(wrapper) to read },
     )
 }
 
@@ -511,11 +520,11 @@ private fun List<Instruction>.defaultColorRead(): Int? {
 /**
  * Names each Compose search bar's own search icon to the extension right before the bar draws it, at
  * the call's label, hands the color a bar draws its theme's icon in to the extension right before that
- * call, and hands the default color the icon wrapper reads to the extension right after the read, so
+ * call, and hands the default color each icon wrapper reads to the extension right after the read, so
  * with Icons in the accent color on the search icon atop your messages takes the picked color (#187).
- * The wrapper's hook answers every other icon's color as it came.
+ * A wrapper's hook answers every other icon's color as it came.
  */
-internal fun BytecodePatchContext.tintSearchBarIcons() {
+internal fun tintSearchBarIcons() {
     val found = findSearchBarIcons() ?: return
     val sites = found.named.map { (method, at) -> Triple(method, at, "invoke-static {}, $SEARCH_ICON_NEXT") } +
         found.given.map { (method, at) ->
@@ -524,15 +533,17 @@ internal fun BytecodePatchContext.tintSearchBarIcons() {
         }
     // Later sites first, so each index still names its call.
     for ((method, at, code) in sites.sortedByDescending { it.second }) method.addInstructionsAtControlFlowLabel(at, code)
-    val color = (found.wrapper.getInstruction(found.read) as TwoRegisterInstruction).registerA
-    found.wrapper.addInstructions(found.read + 1, "invoke-static/range { v$color .. v${color + 1} }, $DEFAULT_ICON\nmove-result-wide v$color")
+    for ((wrapper, read) in found.wrappers) {
+        val color = (wrapper.getInstruction(read) as TwoRegisterInstruction).registerA
+        wrapper.addInstructions(read + 1, "invoke-static/range { v$color .. v${color + 1} }, $DEFAULT_ICON\nmove-result-wide v$color")
+    }
 }
 
 /**
  * [tintActionBarIcons], [tintProfileTabs], [tintTaggedTab], [tintSearchSaved], [tintSearchBarIcons],
  * [tintChatHeaderIcons] and [tintComposerIcons].
  */
-internal fun BytecodePatchContext.tintBarIcons() {
+internal fun tintBarIcons() {
     tintActionBarIcons()
     tintProfileTabs()
     tintTaggedTab()
@@ -546,7 +557,7 @@ private val STATIC_CALLS = setOf(Opcode.INVOKE_STATIC, Opcode.INVOKE_STATIC_RANG
 private val VIRTUAL_CALLS = setOf(Opcode.INVOKE_VIRTUAL, Opcode.INVOKE_VIRTUAL_RANGE)
 
 /** Whether [type] is ImageView or a class of the app extending it, however far down. */
-private fun BytecodePatchContext.isImageView(type: String): Boolean {
+private fun isImageView(type: String): Boolean {
     var current: String? = type
     repeat(8) {
         if (current == IMAGE) return true
@@ -563,12 +574,12 @@ private fun Method.makesSrcAtopFilter(): Boolean {
 }
 
 /** Whether [called] names a static method of the app making a PorterDuffColorFilter in SRC_ATOP mode, the top bar's filter maker. */
-private fun BytecodePatchContext.makesBarFilter(called: MethodReference): Boolean =
+private fun makesBarFilter(called: MethodReference): Boolean =
     classDefByOrNull(called.definingClass)?.methods?.singleOrNull {
         it.name == called.name && it.sameShape(called) && AccessFlags.STATIC.isSet(it.accessFlags)
     }?.makesSrcAtopFilter() == true
 
-private fun BytecodePatchContext.requireHook(hook: String) {
+private fun requireHook(hook: String) {
     val present = classDefByOrNull(ACCENT_THEME)?.methods?.any {
         "${it.definingClass}->${it.name}(${it.parameterTypes.joinToString("")})${it.returnType}" == hook &&
             AccessFlags.STATIC.isSet(it.accessFlags) && AccessFlags.PUBLIC.isSet(it.accessFlags)

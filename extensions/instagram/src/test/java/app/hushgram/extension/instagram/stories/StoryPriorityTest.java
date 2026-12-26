@@ -8,6 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -96,7 +97,9 @@ public class StoryPriorityTest {
         Reel zed = reel("ZED", 0);
         Reel ann = reel("ann", 0);
         List<Object> tray = Arrays.<Object>asList(x, bob, y, zed, ann);
-        assertEquals(Arrays.<Object>asList(zed, ann, bob, x, y), order(tray, "zed", "ann", "bob"));
+        List<Object> ordered = order(tray, "zed", "ann", "bob");
+        assertEquals(Arrays.<Object>asList(zed, ann, bob, x, y), ordered);
+        assertEquals("460's store casts the answer to an ArrayList", ArrayList.class, ordered.getClass());
         assertEquals("the list it was handed is untouched", Arrays.<Object>asList(x, bob, y, zed, ann), tray);
         assertTrue(HookStatus.report().toString(), HookStatus.report().toString().contains(StoryPriority.MOVED));
         assertTrue(HookStatus.missing(FamilyNames.STORY_PRIORITY).isEmpty());
@@ -159,6 +162,21 @@ public class StoryPriorityTest {
         assertEquals("@Zed\nbob", StoryPriority.without("@Zed\r\n@@ANN, bob\nann", "Ann"));
         assertEquals("", StoryPriority.without("ann", "@ann"));
         assertEquals("", StoryPriority.without(null, "ann"));
+    }
+
+    /** #1188: a number from 1 to 10 after a name ranks it, lower first, a name without one counting as 5. */
+    @Test
+    public void aNumberAfterANameRanksIt() {
+        assertEquals(Arrays.asList("mom", "dad", "aunt", "zed", "friend", "last"),
+                StoryPriority.ranked("aunt 3\nZed\n@Mom 1\nfriend\ndad  1\nlast 99\nmom 4"));
+        assertEquals("a name of digits alone is a name", Collections.singletonList("123"), StoryPriority.ranked("123"));
+        assertEquals("aunt 3", StoryPriority.without("aunt 3\n@Mom 1", "mom"));
+        assertEquals("on the list already, ranked", "aunt 3", StoryPriority.with("aunt 3", "@aunt"));
+
+        Reel zed = reel("zed", 0);
+        Reel x = reel("x", 0);
+        Settings.STORY_PRIORITY_ACCOUNTS.save("zed\nx 1");
+        assertEquals(Arrays.<Object>asList(x, zed), StoryPriority.order(Arrays.<Object>asList(zed, x), StoryPriority::accountsWhenOn, READER));
     }
 
     @Test
